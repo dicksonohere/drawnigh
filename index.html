@@ -3,7 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>DrawNigh</title>
+<title>DrawNigh — Read the Bible verse by verse, free</title>
+<!-- v1.1.10, Decision 372 — so people can find DrawNigh on Google. -->
+<meta name="description" content="DrawNigh is a free Bible reading app with no ads: read verse by verse in the KJV, BSB, NLT, NKJV or AMP, follow reading plans like 90 Days Through the Bible, keep a streak, pray with a timer, and give a tithe of your day to God.">
+<link rel="canonical" href="https://drawnigh.counselofgod.org/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="DrawNigh">
+<meta property="og:title" content="DrawNigh — Nearer to God, bit by bit">
+<meta property="og:description" content="A free Bible reading app with no ads. Read verse by verse in five Bibles, with reading plans, streaks and a prayer timer.">
+<meta property="og:url" content="https://drawnigh.counselofgod.org/">
+<meta property="og:image" content="https://drawnigh.counselofgod.org/icons/icon-128.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"DrawNigh","url":"https://drawnigh.counselofgod.org/","applicationCategory":"LifestyleApplication","operatingSystem":"Any","description":"A free Bible reading app with no ads: read verse by verse in the KJV, BSB, NLT, NKJV or AMP, with reading plans, streaks and a prayer timer.","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"publisher":{"@type":"Organization","name":"Counsel of God International Outreach","url":"https://counselofgod.org"}}</script>
 <link rel="stylesheet" href="app.css">
 <link rel="icon" href="icons/icon-48.png">
 <!-- WEB BUILD — Add to Home Screen. iPhone ignores manifest.webmanifest when
@@ -17,6 +28,11 @@
 <link rel="apple-touch-icon" href="icons/icon-128.png">
 </head>
 <body>
+<noscript><div style="padding:24px;color:#e9dfc8;background:#171310;font-family:Georgia,serif">
+  <h1>DrawNigh — Nearer to God, bit by bit</h1>
+  <p>A free Bible reading app with no ads, published by Counsel of God International Outreach. Read the Bible verse by verse in the King James Version, the Berean Standard Bible, the New Living Translation, the New King James Version or the Amplified Bible. Follow reading plans such as 90 Days Through the Bible, keep a daily streak, save verses as Gems, pray with a timer, and give a tithe of your day to God.</p>
+  <p>DrawNigh needs JavaScript turned on to run.</p>
+</div></noscript>
 <div id="app">
   <header>
     <div class="brand">Draw<span class="nigh">Nigh</span></div>
@@ -63,7 +79,7 @@
                "Numbers 18:31 · KJV" — because that is where a translation is
                named in ordinary Bible usage. The name shown here is ALWAYS the
                name of the words underneath it. -->
-          <div class="verse-ref" id="verseRef"><span id="verseRefText"></span><span id="verseRefSep" style="display:none"> · </span><button class="flip-btn" id="btnFlip" title="Tap to change translation" style="display:none">KJV</button></div>
+          <div class="verse-ref" id="verseRef"><span id="verseRefText"></span><span id="verseRefSep" style="display:none"> · </span><button class="flip-btn" id="btnFlip" title="Tap to choose a Bible" style="display:none">KJV</button><button class="why-btn" id="btnWhy" title="Why this Bible?" style="display:none">ⓘ</button></div>
           <!-- v1.0.4: the prayer timer. It belongs to THIS verse, which is why it
                sits beside the reference and not among the navigation buttons. -->
           <div class="pray-slot" id="praySlot" style="display:none">
@@ -82,10 +98,12 @@
             <!-- v1.1.4 (NLT), Decision 197: compare is a CONTROL, never a
                  gesture — a tap already moves on, a double tap misfires into
                  two taps, and a long press already holds the screen awake. -->
-            <button class="pray-btn cmp-btn" id="btnCompare" title="Show both translations">⇅</button>
-            <!-- v1.1.8 (278, 338, 341) — stay with one verse: the time counts up
-                 until Stop. Kept at the right end, apart from 🙏 (340). -->
-            <button class="pray-btn" id="btnMedit" title="Stay with this verse — the time counts until you tap Stop" style="display:none">⏳</button>
+            <button class="pray-btn cmp-btn" id="btnCompare" title="Compare with your reference Bible">⇅</button>
+            <!-- v1.1.10, Decision 381 — the ⏳ count-up is REMOVED. Reading is
+                 counted by Next stones and prayer by 🙏. The element stays,
+                 always hidden, so nothing that still names it breaks; the 📖
+                 study switch takes this spot in 1.1.11. -->
+            <button class="pray-btn" id="btnMedit" hidden style="display:none">⏳</button>
           </div>
         </div>
         <div class="verse-text" id="verseText"></div>
@@ -100,13 +118,17 @@
         <div class="verse-foot book-foot" id="verseBookFoot"></div>
         <!-- v1.0.9 item 13: where you are inside the chapter, counted the same
              inclusive way as the two lines above it. -->
-        <div class="verse-foot book-foot" id="verseChapFoot"></div>
+        <!-- v1.1.10, Decision 397 — tapping the chapter line opens the whole chapter. -->
+        <div class="verse-foot book-foot chap-link" id="verseChapFoot" title="Open the whole chapter"></div>
       </div>
       <div class="reader-controls">
         <button class="nav-btn" id="btnPrev">‹ Prev</button>
         <button class="heart-btn" id="btnFav" title="Save to Favorites">♥</button>
         <!-- v1.0.9: ⚡ a verse that arrested him. Lightning, not a bulb — a bulb
              is a good idea; this arrives from outside and is not summoned. -->
+        <!-- v1.1.10, Decision 396 — share, drawn by the app itself (a phone's
+             own symbol showed as an empty box on his phone). -->
+        <button class="heart-btn share-btn" id="btnShare" title="Share this verse" aria-label="Share this verse"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg></button>
         <button class="heart-btn gem-btn" id="btnGem" title="Mark as a Gem of Light">⚡</button>
         <button class="nav-btn next" id="btnNext">Next ›</button>
       </div>
@@ -149,7 +171,15 @@
             <option value="favorites">My Favorites</option>
             <option value="featured">⭐ Thanksgiving &amp; Wisdom (Psalms + Proverbs)</option>
             <option value="well">🪣 Digging the Well — stay in one book</option>
+            <option value="days90">📖 90 Days Through the Bible</option>
+            <option value="days180">📖 180 Days Through the Bible</option>
           </select>
+        </div>
+        <!-- v1.1.10, P1–P10 — the printed days of Strive, and Fresh or Merge (P5). -->
+        <div class="calc" id="pbDaysNote" style="display:none">Each day is the printed day: two Old Testament readings and one New Testament reading. Miss a day and simply carry on; the end date moves with you. From <i>Strive: The Bible for Men</i> (Zondervan).</div>
+        <div class="field" id="pbMergeField" style="display:none">
+          <label for="pbMerge">Start fresh, or bring in a plan you are reading?</label>
+          <select id="pbMerge"></select>
         </div>
         <!-- v1.0.9, item 9. A Well is a stationary book plan: finish the book
              and it returns to its first verse instead of moving on. It carries
@@ -251,14 +281,43 @@
            OPENS in, every time. The flip on the reading screen is a sitting —
            it holds until the app is closed and never rewrites this. -->
       <div class="setting">
-        <div class="row"><b>Translation</b>
+        <div class="row"><b>Main Bible</b>
           <select id="setTranslation">
-            <option value="kjv">King James Version</option>
-            <option value="nlt">New Living Translation</option>
+            <option value="kjv">King James Version (KJV)</option>
+            <option value="bsb">Berean Standard Bible (BSB)</option>
+            <option value="nlt">New Living Translation (NLT)</option>
+            <option value="nkjv">New King James Version (NKJV)</option>
+            <option value="amp">Amplified Bible (AMP)</option>
           </select></div>
-        <p>The King James Version is inside the app and needs nothing. <b>The New Living Translation is plainer English, and it comes over the internet</b> from its publisher, Tyndale, a chapter at a time — roughly a photo's worth of data a day.</p>
-        <p style="margin-top:6px">Where it cannot be reached the King James Version is there at once and the app says why. On the reading screen, tap the translation's name beside the verse to change what you are reading now, and ⇅ to see both at once.</p>
+        <p>The King James Version and the Berean Standard Bible live on this device and need nothing. <b>The NLT, NKJV and AMP come over the internet</b> from API.Bible, the American Bible Society's licensed service, a chapter at a time. A chapter is kept on this device for 30 days, so going back costs nothing.</p>
+        <p style="margin-top:6px">Where one cannot be reached, the BSB stands in at once, with a small ⓘ that says why. On the reading screen, tap the Bible's name beside the verse to change what you are reading now.</p>
+        <div class="row" style="margin-top:10px"><b>Reference Bible</b>
+          <select id="setRefBible">
+            <option value="kjv">KJV</option><option value="bsb">BSB</option><option value="nlt">NLT</option><option value="nkjv">NKJV</option><option value="amp">AMP</option>
+          </select></div>
+        <p style="margin-top:6px">⇅ on the reading screen: one tap shows your main Bible with this one; a second tap shows all the Bibles ticked below; a third tap, or the next verse, goes back.</p>
+        <div class="checks bib-ticks" id="setAllBibles" style="margin-top:6px">
+          <label><input type="checkbox" value="kjv"> KJV</label>
+          <label><input type="checkbox" value="bsb"> BSB</label>
+          <label><input type="checkbox" value="nlt"> NLT</label>
+          <label><input type="checkbox" value="nkjv"> NKJV</label>
+          <label><input type="checkbox" value="amp"> AMP</label>
+        </div>
+        <p style="margin-top:6px">Read-aloud works for the KJV, BSB and NLT. The publishers of the NKJV and AMP have not given permission for read-aloud, so they stay on the screen. Permission has been asked for.</p>
         <p class="note" id="nltKeptNote" style="display:none"></p>
+      </div>
+
+      <!-- v1.1.10, Decision 408 — text size: five steps, the middle one is
+           today's size. The verse, the chapter view and the pop-up card grow;
+           buttons and chips stay as they are. -->
+      <div class="setting">
+        <div class="row"><b>Text size</b>
+          <span class="plan-actions" style="margin:0">
+            <button class="small-btn" id="setTextSmaller" aria-label="Smaller text">A−</button>
+            <span id="setTextSize" class="note" style="min-width:64px;text-align:center"></span>
+            <button class="small-btn" id="setTextBigger" aria-label="Bigger text">A+</button>
+          </span></div>
+        <div class="verse-text text-sample" id="textSample">In the beginning God created the heaven and the earth.</div>
       </div>
 
       <!-- WEB BUILD — dead here. A website cannot put a card onto other
@@ -266,11 +325,25 @@
            page. Hidden rather than deleted, so the state survives untouched if
            a future build ever restores the feature another way. -->
       <div class="setting" style="display:none">
-        <div class="row"><b>Pop-up verses while browsing</b>
+        <div class="row"><b>Verse card</b></div>
+        <!-- 1.1.10 rebuild, Decision 431 (F14) — one place for the card's timing.
+             Replaces "Minutes on a page first" and the Tithe screen's copy of
+             "First card after". -->
+        <div class="row" style="margin-top:6px"><span>Show it while browsing</span>
           <label class="toggle"><input type="checkbox" id="setSiteEnabled"></label></div>
-        <p>A verse card appears after a while on any website — comic time becomes Bible time.</p>
-        <div class="row" style="margin-top:8px"><span>Minutes on a page first</span>
-          <input type="number" id="setSiteMins" min="1" max="240"></div>
+        <p>A verse card appears on the websites you visit — comic time becomes Bible time.</p>
+        <div class="row" style="margin-top:8px"><span>First card after</span>
+          <select id="setFirstCard">
+            <option value="0">At once</option><option value="5">5 seconds</option><option value="15">15 seconds</option>
+            <option value="30">30 seconds</option><option value="60">60 seconds</option>
+          </select></div>
+        <div class="row" style="margin-top:8px"><span>After closing, next card in</span>
+          <select id="setCardAgain">
+            <option value="0">No wait</option><option value="5">5 minutes</option><option value="10">10 minutes</option>
+            <option value="20">20 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option>
+            <option value="120">2 hours</option>
+          </select></div>
+        <p class="note" id="setCardNote" style="margin-top:6px"></p>
       </div>
 
       <div class="setting">
@@ -467,7 +540,7 @@
         <!-- v1.1.4 (NLT): reworded. With the NLT switched on the app does
                reach out — for a chapter, and for nothing else. The old sentence
                would have become untrue the moment the NLT shipped. -->
-        <div class="note">(opens Google Forms — this leaves DrawNigh. The app itself sends nothing about you anywhere. With the New Living Translation switched on it asks Tyndale for the chapter you are reading, and nothing else. With sync turned on, your reading goes only to your own Google Drive — never to us.)</div>
+        <div class="note">(opens Google Forms — this leaves DrawNigh. The app sends nothing about you anywhere. Once a day it sends a single "+1" to count readers. With the NLT, NKJV or AMP it asks API.Bible for the chapter you are reading, and API.Bible is told which passages are shown. With sync turned on, your reading goes only to your own Google Drive — never to us.)</div>
       </div>
 
       <!-- v1.1.0 (v18). The voice already in the phone — nothing downloaded,
@@ -577,17 +650,32 @@
 
       <div class="setting">
         <div class="row"><b>About &amp; Support</b></div>
-        <p>DrawNigh — <i>Nearer to God, bit by bit.</i> King James Version, with the New Living Translation when you choose it. Free forever.<br>
+        <p>DrawNigh — <i>Nearer to God, bit by bit.</i> Five Bibles: KJV, BSB, NLT, NKJV and AMP. Free forever. Published by Counsel of God International Outreach.<br>
         <span id="aboutLinks"></span></p>
         <p class="note" id="aboutVersion"></p>
         <!-- v1.1.4 (NLT), Decision 200: Tyndale's required notice, unabridged,
              and in this one place. The reference line names the translation
              verse by verse, so no copyright line is repeated over Scripture. -->
-        <p class="note" id="nltNotice" style="margin-top:10px">Scripture quotations marked (NLT) are taken from the Holy Bible, New Living Translation, copyright © 1996, 2004, 2015 by Tyndale House Foundation. Used by permission of Tyndale House Publishers, Carol Stream, Illinois 60188. All rights reserved.</p>
+        <!-- v1.1.10, Decision 417 — every copyright line, from API.Bible's
+             Citation Reference Sheet, word for word, with the link to
+             api.bible their Starter plan requires. -->
+        <div class="note credits" id="credits" style="margin-top:10px">
+          <p><b>Scripture via <a href="https://api.bible" target="_blank" rel="noopener noreferrer" style="color:var(--gold-bright)">API.Bible</a></b> (NLT, NKJV, AMP).</p>
+          <p>NLT: Holy Bible, New Living Translation, Copyright © 2014, Tyndale House Publishers. All rights reserved. tyndale.com</p>
+          <p>NKJV: New King James Version®, Copyright © 1982, Thomas Nelson. All rights reserved. http://harpercollins.com</p>
+          <p>AMP: Amplified® Bible, Copyright © 2015, The Lockman Foundation. All rights reserved. lockman.org</p>
+          <p>To learn more about American Bible Society, visit americanbible.org.</p>
+          <p>KJV: King James Version, public domain. BSB: The Holy Bible, Berean Standard Bible, BSB, dedicated to the public domain by Bible Hub; section headings from the BSB.</p>
+        </div>
+        <!-- v1.1.10, Decisions 389, 412, 413 — what leaves the device, said in full. -->
+        <div class="note" id="privacyAbout" style="margin-top:10px">
+          <p><b>What leaves this device.</b> Once a day, your phone sends a single "+1" and whether you use the website or the add-on. Nothing else, ever. A day you do not open DrawNigh sends nothing, and there is no catching up. It lets the Outreach count readers, so the monthly Bible allowance can be planned.</p>
+          <p>If you read the NLT, NKJV or AMP, the chapter is asked for from API.Bible, and API.Bible is told which passages are shown, as their licence requires, with a random number that is new each time DrawNigh opens, so one sitting cannot be linked to the next. Nothing about you. The KJV and BSB send nothing.</p>
+        </div>
         <!-- v1.0.8: the same courtesy the suggestion box gets (v14.1 §3) — someone who
              chose an extension that collects nothing is told before the tap that the
              tap leaves it. Hidden entirely while LINKS.donate is empty. -->
-        <div class="note" id="donateNote" style="display:none">(opens a giving page — this leaves DrawNigh. The app itself sends nothing about you anywhere. With the New Living Translation switched on it asks Tyndale for the chapter you are reading, and nothing else. With sync turned on, your reading goes only to your own Google Drive — never to us.)</div>
+        <div class="note" id="donateNote" style="display:none">(opens a giving page — this leaves DrawNigh. The app sends nothing about you anywhere.)</div>
         <p style="margin-top:6px" id="aboutVerse">“Draw nigh to God, and he will draw nigh to you.” — James 4:8</p>
       </div>
     </section>
@@ -606,6 +694,48 @@
      reading screen. The ladder offer and the badges live here too — and
      nowhere else. v1.0.7: the Book·Chapter·Verse jump row moved back out,
      onto the main reading screen. -->
+<!-- v1.1.10, Decision 418 — the five Bibles, from the name on the reference line. -->
+<div class="sheet" id="bibSheet">
+  <div class="sheet-panel">
+    <div class="badge-head"><b>Read in</b><button class="small-btn" id="bibClose">Close</button></div>
+    <div id="bibMenu"></div>
+  </div>
+</div>
+
+<!-- v1.1.10, Decisions 397–399 — the whole chapter, like lyrics lighting up. -->
+<div class="overlay chap-view" id="chapOverlay">
+  <div class="chap-head">
+    <b id="chapTitle"></b>
+    <button class="small-btn" id="chapClose" aria-label="Close">✕</button>
+  </div>
+  <div class="chap-scroll" id="chapScroll"></div>
+  <div class="chap-foot">
+    <div class="chap-line note" id="chapLine"></div>
+    <button class="nav-btn next" id="chapNext">Next ›</button>
+  </div>
+</div>
+
+<!-- v1.1.10, Decision 411 — one "What's new" card, once, for readers updating. -->
+<div class="overlay" id="newsOverlay">
+  <div class="card">
+    <h3>What's new in DrawNigh</h3>
+    <ul class="news-list" id="newsList"></ul>
+    <div class="actions"><button class="nav-btn next" id="newsCount" style="display:none">Count me in</button><button class="nav-btn next" id="newsOk">Amen</button></div>
+  </div>
+</div>
+
+<!-- v1.1.10, Decision 403 — the move to drawnigh.counselofgod.org. -->
+<div class="overlay" id="moveOverlay">
+  <div class="card">
+    <h3>DrawNigh has moved</h3>
+    <p class="screen-note">DrawNigh has moved to drawnigh.counselofgod.org.</p>
+    <div class="actions">
+      <button class="nav-btn next" id="moveGo">Move me and my progress</button>
+      <button class="nav-btn" id="moveLater">Later</button>
+    </div>
+  </div>
+</div>
+
 <div class="sheet sheet-anchor" id="menuSheet">
   <div class="sheet-panel">
     <button class="menu-item" id="miCatchUp">⏩ Catch me up</button>
@@ -620,6 +750,8 @@
 
     <!-- v16.1 §3.3 — called Seasons, not Archive: an item called Archive would
          suggest the current season lives somewhere else, and it does not. -->
+    <!-- v1.1.10, Decision 397 — the whole chapter, from the ⋮ menu too. -->
+    <button class="menu-item" id="miChapter">📜 Whole chapter</button>
     <button class="menu-item" id="miTithe">⏳ Tithe of the Day<span class="waiting-dot" id="titheDot" style="display:none"></span></button>
 
     <button class="menu-item" id="miSeasons">🌱 Seasons</button>
@@ -697,6 +829,8 @@
       <div class="note tithe-lines">Today's target: <b id="titheTargetText"></b> <span id="titheTargetTime"></span></div>
       <div class="note tithe-lines">Goal for everyone: <b>2 Boulders · 24 Rocks</b> (2 hr 24 min)</div>
       <div class="note tithe-lines" id="titheSplit"></div>
+      <!-- v1.1.10, Decision 402 — the week so far, from 6pm Saturday. -->
+      <div class="note tithe-lines" id="titheWeek"></div>
       <div class="note tithe-lines" id="titheSeasonNote" style="display:none"></div>
 
       <!-- An offer, the check-in, or the end of a season: one at a time. -->
@@ -754,6 +888,15 @@
           <div class="row"><b>Raise my target by itself</b>
             <label class="toggle"><input type="checkbox" id="titheAuto"></label></div>
           <p>Off: when a week's average is well above your target, you are asked first. On: it rises to your average on Saturday without asking.</p>
+        </div>
+        <!-- v1.1.10 (393, item 4) — how stones are shown on the chip and the card. -->
+        <div class="setting">
+          <div class="row"><b>Show stones as</b>
+            <select id="titheStoneShow">
+              <option value="rocks">Rocks &amp; stones</option>
+              <option value="stones">Stones only</option>
+            </select></div>
+          <p>For the chip at the top and the verse card. This screen always shows both.</p>
         </div>
         <div class="setting">
           <div class="row"><b>Time away from the phone</b>
@@ -1277,8 +1420,7 @@
 <div class="overlay" id="syncAskOverlay">
   <div class="card">
     <h3>Keep your progress safe?</h3>
-    <p class="screen-note">DrawNigh can keep a copy of your reading in your own Google Drive, so a lost phone, a cleared browser or a new address never costs you your streak, your plans or your Gems — and your reading follows you to your other devices.</p>
-    <p class="screen-note">It goes only to your own Drive, into a hidden folder only DrawNigh can see. Never to us. Google will ask you to sign in and allow it.</p>
+    <p class="screen-note">Back up your streak, plans and Gems to your own Google Drive, and carry them to any device. Only you can see it, never us.</p>
     <div class="actions">
       <button class="nav-btn next" id="syncAskYes">Yes, back it up</button>
       <button class="nav-btn" id="syncAskNo">Not now</button>
@@ -1374,6 +1516,22 @@
       <div class="note" id="bStreakNote"></div>
     </div>
 
+    <!-- v1.1.10, Decisions 358, 400, 401 — the Repair Station. "Losing a
+         streak is like a broken bridge that needs to be mended." -->
+    <div class="badge-block" id="repairBox" style="display:none">
+      <div class="badge-title">Repair the Breach</div>
+      <div class="note"><i>"Thou shalt be called, The repairer of the breach."</i> — Isaiah 58:12</div>
+      <div class="bridge" id="repairBridge" title="Tap a broken section"></div>
+      <div class="note" id="repairLine"></div>
+      <div class="repair-card" id="repairCard" style="display:none">
+        <div class="note" id="repairPrice"></div>
+        <div class="plan-actions">
+          <button class="small-btn gold" id="repairStones">Repair</button>
+          <button class="small-btn gold" id="repairKing" style="display:none">Use a King Repair</button>
+        </div>
+      </div>
+    </div>
+
     <div class="badge-block">
       <div class="badge-title">The 66 Books</div>
       <div class="note">A road with sixty-six markers. Tap one.</div>
@@ -1435,14 +1593,21 @@
 <div class="overlay" id="declareOverlay">
   <div class="card">
     <h3>Before DrawNigh</h3>
-    <div class="verse-text" style="font-size:1.05rem">DrawNigh arrived late in most people's walk. If you have read the Bible through before, you can place that history here — or leave it where it is. There is no one to answer to but God.</div>
-    <div class="field" style="margin-top:14px">
-      <label for="declareCount">Whole Bibles finished before DrawNigh</label>
-      <input type="number" id="declareCount" min="0" max="500" value="0">
+    <div class="verse-text" style="font-size:1.05rem">How many times have you read the whole Bible before DrawNigh?</div>
+    <div class="stepper" style="margin-top:12px">
+      <button class="small-btn" id="declareLess" aria-label="Fewer">−</button>
+      <input type="number" id="declareCount" min="0" max="500" value="0" aria-label="Whole Bibles read before DrawNigh">
+      <button class="small-btn" id="declareMore" aria-label="More">+</button>
     </div>
+    <p class="screen-note" style="margin-top:10px">There is no one to answer to but God.</p>
     <div class="actions">
       <button class="nav-btn next" id="declareSave">Place it</button>
       <button class="nav-btn" id="declareSkip">Start at Recruit</button>
+    </div>
+    <div class="tally-note">
+      <b>Reader count</b>
+      <p class="screen-note">DrawNigh counts how many people use it each day, so we can plan for growth. It is an anonymous count only: no name, no account, nothing about what you read.</p>
+      <p class="screen-note">If you read the NLT, NKJV or AMP, API.Bible is told which passages are shown, as their licence requires.</p>
     </div>
   </div>
 </div>

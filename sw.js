@@ -32,7 +32,14 @@
                  handler below passes them straight through and never caches
                  them — a sign-in or a Drive copy is never kept here.
 */
-var CACHE = 'drawnigh-v10';
+/* drawnigh-v11 → Web 1.1.10 — five Bibles (the BSB is fetched quietly after
+                 the first open and kept here; the NLT, NKJV and AMP come from
+                 API.Bible and, being another site's, pass straight through and
+                 are never cached by this worker), the whole chapter, share,
+                 Repair the Breach, 90/180 Days, text size, the reader count,
+                 and the move to drawnigh.counselofgod.org. */
+// 1.1.10 rebuild (r4h8, r6k3): moved on from v11, so no copy of b7q2's files is ever kept.
+var CACHE = 'drawnigh-v12';
 var FILES = [
   '.',
   'index.html',

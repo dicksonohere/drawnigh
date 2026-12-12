@@ -127,6 +127,7 @@
     if (!state.today.seen) state.today.seen = [];
     // A streak survives only if the last reading day is today or yesterday.
     if (state.streak.last && state.streak.last !== t && state.streak.last !== yesterdayStr(now)) {
+      try { repairOpen(state, state.streak.days, state.streak.last, now); } catch (e) {}   // v1.1.10 — 400
       state.streak.days = 0; state.streak.last = null;
     }
     try { titheRoll(state, now); } catch (e) {}          // v1.1.8 — settles days and Saturdays
@@ -176,6 +177,16 @@
     if (s.translation === undefined)     s.translation = 'kjv';
     if (state.nlt === undefined)         state.nlt = { kept: {}, out: null };
     if (!state.nlt.kept)                 state.nlt.kept = {};
+    /* v1.1.10 — five Bibles (350, 419). The reference Bible for compare starts
+       as the KJV; "All" compares every Bible, until he unticks some. `api` holds
+       the day the month's allowance was found used up — a fact about this phone,
+       never carried in a backup. Kept words get their 30-day date (355). */
+    if (s.refBible === undefined)        s.refBible = 'kjv';
+    if (s.allBibles === undefined)       s.allBibles = ['kjv', 'bsb', 'nlt', 'nkjv', 'amp'];
+    if (s.textSize === undefined)        s.textSize = 0;            // 408 — the middle step
+    if (state.api === undefined)         state.api = { outUntil: null };
+    repairMigrate(state);                                          // v1.1.10 — 400
+    nltExpire(state);
     titheMigrate(state);                                           // v1.1.8 — Tithe of the Day
     seedLapFromHistory(state);                                     // v1.0.6
     repairCatchUpLaps(state);                                      // v1.1.0, finding 6
@@ -226,7 +237,13 @@
      published free-quotation number, not one we chose, and it is checked
      BEFORE each save so it cannot tip over. Jude is 25 verses and 3 John 14,
      so a keen reader could complete one without trying. */
-  var NLT_CAP = 500;
+  /* v1.1.10, Decision 420 — the old 500-verse cap was Tyndale's own number
+     for their own API. The licensed Bibles now come through API.Bible, whose
+     rule is different: kept words are refreshed at least every 30 days (355).
+     So the cap goes, and a date comes: each kept verse carries the moment its
+     words were fetched, and past 30 days only the reference is kept. */
+  var NLT_CAP = Infinity;
+  var KEEP_MS = 30 * 86400000;
   function nltSlot(b, c, v) { return b + '.' + c + '.' + v; }
   function nltStore(state) {
     if (!state.nlt) state.nlt = { kept: {}, out: null };
@@ -234,9 +251,28 @@
     return state.nlt.kept;
   }
   function nltKeptCount(state) { var k = nltStore(state), n = 0, q; for (q in k) n++; return n; }
-  function nltWords(state, b, c, v) {
+  function nltWords(state, b, c, v, now) {
     var e = nltStore(state)[nltSlot(b, c, v)];
-    return (e && e.t) ? e.t : '';
+    if (!e || !e.t) return '';
+    if (e.at && (now || Date.now()) - e.at > KEEP_MS) return '';
+    return e.t;
+  }
+  function nltWordsVersion(state, b, c, v) {
+    var e = nltStore(state)[nltSlot(b, c, v)];
+    return (e && e.v) || 'NLT';
+  }
+  // 355 — past 30 days the words go and the reference stays.
+  function nltExpire(state, now) {
+    var k = nltStore(state), n = 0;
+    now = now || Date.now();
+    for (var q in k) {
+      var e = k[q];
+      if (e && e.t && (!e.at || now - e.at > KEEP_MS)) {
+        if (!e.at) { e.at = now; continue; }      // kept before 1.1.10: the 30 days start today
+        k[q] = { v: e.v || 'NLT' }; n++;
+      }
+    }
+    return n;
   }
   function nltBookCount(state, b) {
     var k = nltStore(state), n = 0, q;
@@ -250,11 +286,11 @@
     if (nltBookCount(state, b) + 1 >= bookVerseCount(b)) return { ok: false, why: 'book' };
     return { ok: true };
   }
-  function nltKeep(state, b, c, v, text) {
+  function nltKeep(state, b, c, v, text, ver, now) {
     var can = nltCanKeep(state, b, c, v);
     if (!can.ok) return can;
     if (!text) return { ok: false, why: 'none' };
-    nltStore(state)[nltSlot(b, c, v)] = { t: String(text), v: 'NLT' };
+    nltStore(state)[nltSlot(b, c, v)] = { t: String(text), v: ver || 'NLT', at: now || Date.now() };
     return { ok: true };
   }
   function nltDrop(state, b, c, v) { delete nltStore(state)[nltSlot(b, c, v)]; }
@@ -377,6 +413,7 @@
   // 'favorites' uses plan.scopeRefs = snapshot of favorites at creation.
   function scopeIndices(plan) {
     var out = [], i;
+    if (plan.scopeType === 'days') return daysMap(plan.daysKey).order.slice();
     if (plan.scopeType === 'full') { for (i = 0; i < TOTAL_VERSES; i++) out.push(i); }
     else if (plan.scopeType === 'ot') { for (i = 0; i < OT_END; i++) out.push(i); }
     else if (plan.scopeType === 'nt') { for (i = OT_END; i < TOTAL_VERSES; i++) out.push(i); }
@@ -396,6 +433,7 @@
     return out;
   }
   function scopeSize(plan) {
+    if (plan.scopeType === 'days') return daysMap(plan.daysKey).order.length;
     if (plan.scopeType === 'full') return TOTAL_VERSES;
     if (plan.scopeType === 'ot') return OT_END;
     if (plan.scopeType === 'nt') return TOTAL_VERSES - OT_END;
@@ -409,6 +447,7 @@
   }
   // Position of a global verse index inside a plan's scope, or -1.
   function scopePos(plan, gi) {
+    if (plan.scopeType === 'days') return daysMap(plan.daysKey).pos[gi];
     if (plan.scopeType === 'full') return gi;
     if (plan.scopeType === 'ot') return gi < OT_END ? gi : -1;
     if (plan.scopeType === 'nt') return gi >= OT_END ? gi - OT_END : -1;
@@ -431,6 +470,7 @@
   }
   // Global index of the verse at a given scope position.
   function scopeIndexAt(plan, pos) {
+    if (plan.scopeType === 'days') { var dm = daysMap(plan.daysKey); return (pos >= 0 && pos < dm.order.length) ? dm.order[pos] : -1; }
     if (plan.scopeType === 'full') return pos;
     if (plan.scopeType === 'ot') return pos;
     if (plan.scopeType === 'nt') return OT_END + pos;
@@ -446,6 +486,133 @@
       pos -= len;
     }
     return -1;
+  }
+
+
+  /* ============================================================
+     v1.1.10 — 90 / 180 Days Through the Bible (P1–P10, 405)
+     From Strive: The Bible for Men (Zondervan). "They should get the
+     credit. It's their plan."
+
+     Each day is the printed day — two Old Testament parts and one New
+     Testament part (P1, P2). Days carry no dates: miss days and carry on
+     where you stopped; the end date moves, and reading ahead is allowed
+     (P3). Jeremiah 24 is printed on Days 57 and 58; no one reads a verse
+     twice, so on Day 58 it is already read (P9). The 180 is each printed day
+     cut in two at a chapter end, order kept (P7) — with one change, his:
+     Psalm 119 is cut at the end of one of its 22 sections, Days 53 and 54
+     (405). Each range: [book, chapter, verse, chapter, verse], inclusive.
+     ============================================================ */
+  var PLAN_DAYS = {"90":[[[[0,0,0,4,31]],[[17,0,0,5,29]],[[39,0,0,2,16]]],[[[0,5,0,9,31]],[[17,6,0,11,24]],[[39,3,0,5,33]]],[[[0,10,0,14,20]],[[17,12,0,17,20]],[[39,6,0,8,37]]],[[[0,15,0,19,17]],[[17,18,0,23,24]],[[39,9,0,11,49]]],[[[0,20,0,24,33]],[[17,24,0,29,30]],[[39,12,0,14,38]]],[[[0,25,0,29,42]],[[17,30,0,35,32]],[[39,15,0,17,34]]],[[[0,30,0,34,28]],[[17,36,0,41,16]],[[39,18,0,20,45]]],[[[0,35,0,39,22]],[[18,0,0,5,9]],[[39,21,0,23,50]]],[[[0,40,0,44,27]],[[18,6,0,11,7]],[[39,24,0,25,73]]],[[[0,45,0,49,25]],[[18,12,0,17,49]],[[39,26,0,27,19]]],[[[1,0,0,4,22]],[[18,18,0,23,9]],[[40,0,0,2,34]]],[[[1,5,0,9,28]],[[18,24,0,29,11]],[[40,3,0,5,55]]],[[[1,10,0,14,26]],[[18,30,0,35,11]],[[40,6,0,8,49]]],[[[1,15,0,19,25]],[[18,36,0,41,10]],[[40,9,0,11,43]]],[[[1,20,0,24,39]],[[18,42,0,47,13]],[[40,12,0,13,71]]],[[[1,25,0,29,37]],[[18,48,0,53,6]],[[40,14,0,15,19]]],[[[1,30,0,34,34]],[[18,54,0,59,11]],[[41,0,0,2,37]]],[[[1,35,0,39,37]],[[18,60,0,65,19]],[[41,3,0,5,48]]],[[[2,0,0,4,18]],[[18,66,0,71,19]],[[41,6,0,8,61]]],[[[2,5,0,9,19]],[[18,72,0,77,71]],[[41,9,0,11,58]]],[[[2,10,0,14,32]],[[18,78,0,83,11]],[[41,12,0,14,31]]],[[[2,15,0,18,36]],[[18,84,0,89,16]],[[41,15,0,17,42]]],[[[2,19,0,22,43]],[[18,90,0,95,12]],[[41,18,0,20,37]]],[[[2,23,0,26,33]],[[18,96,0,101,27]],[[41,21,0,23,52]]],[[[3,0,0,4,30]],[[18,102,0,107,12]],[[42,0,0,2,35]]],[[[3,5,0,9,35]],[[18,108,0,113,7]],[[42,3,0,5,70]]],[[[3,10,0,14,40]],[[18,114,0,119,6]],[[42,6,0,8,40]]],[[[3,15,0,18,21]],[[18,120,0,125,5]],[[42,9,0,11,49]]],[[[3,19,0,22,29]],[[18,126,0,131,17]],[[42,12,0,14,26]]],[[[3,23,0,26,22]],[[18,132,0,137,7]],[[42,15,0,17,39]]],[[[3,27,0,31,41]],[[18,138,0,143,14]],[[42,18,0,20,24]]],[[[3,32,0,35,12]],[[18,144,0,149,5]],[[43,0,0,2,25]]],[[[4,0,0,4,32]],[[19,0,0,5,34]],[[43,3,0,5,14]]],[[[4,5,0,9,21]],[[19,6,0,10,30]],[[43,6,0,8,42]]],[[[4,10,0,14,22]],[[19,11,0,15,32]],[[43,9,0,11,24]]],[[[4,15,0,19,19]],[[19,16,0,20,30]],[[43,12,0,14,40]]],[[[4,20,0,24,18]],[[19,21,0,25,27]],[[43,15,0,17,27]]],[[[4,25,0,29,19]],[[19,26,0,30,30]],[[43,18,0,20,39]]],[[[4,30,0,33,11]],[[20,0,0,5,11]],[[43,21,0,23,26]]],[[[5,0,0,4,14]],[[20,6,0,11,13]],[[43,24,0,27,30]]],[[[5,5,0,9,42]],[[21,0,0,3,15]],[[44,0,0,2,30]]],[[[5,10,0,14,62]],[[21,4,0,7,13]],[[44,3,0,5,22]]],[[[5,15,0,19,8]],[[22,0,0,5,12]],[[44,6,0,8,32]]],[[[5,20,0,23,32]],[[22,6,0,11,5]],[[44,9,0,11,20]]],[[[6,0,0,4,30]],[[22,12,0,17,6]],[[44,12,0,15,26]]],[[[6,5,0,8,56]],[[22,18,0,23,22]],[[45,0,0,2,22]]],[[[6,9,0,12,24]],[[22,24,0,29,32]],[[45,3,0,5,19]]],[[[6,13,0,16,12]],[[22,30,0,35,21]],[[45,6,0,8,26]]],[[[6,17,0,20,24]],[[22,36,0,41,24]],[[45,9,0,11,30]]],[[[7,0,0,3,21]],[[22,42,0,47,21]],[[45,12,0,13,39]]],[[[8,0,0,4,11]],[[22,48,0,53,16]],[[45,14,0,15,23]]],[[[8,5,0,9,26]],[[22,54,0,59,21]],[[46,0,0,2,17]]],[[[8,10,0,14,34]],[[22,60,0,65,23]],[[46,3,0,5,17]]],[[[8,15,0,18,23]],[[23,0,0,5,29]],[[46,6,0,8,14]]],[[[8,19,0,22,28]],[[23,6,0,11,16]],[[46,9,0,10,32]]],[[[8,23,0,26,11]],[[23,12,0,17,22]],[[46,11,0,12,13]]],[[[8,27,0,30,12]],[[23,18,0,23,9]],[[47,0,0,2,28]]],[[[9,0,0,4,24]],[[23,23,0,29,23]],[[47,3,0,5,17]]],[[[9,5,0,9,18]],[[23,30,0,35,31]],[[48,0,0,2,20]]],[[[9,10,0,14,36]],[[23,36,0,41,21]],[[48,3,0,5,23]]],[[[9,15,0,19,25]],[[23,42,0,46,6]],[[49,0,0,1,29]]],[[[9,20,0,23,24]],[[23,47,0,51,33]],[[49,2,0,3,22]]],[[[10,0,0,4,17]],[[24,0,0,4,21]],[[50,0,0,1,22]]],[[[10,5,0,9,28]],[[25,0,0,5,13]],[[50,2,0,3,17]]],[[[10,10,0,13,30]],[[25,6,0,11,27]],[[51,0,0,2,12]]],[[[10,14,0,17,45]],[[25,12,0,17,31]],[[51,3,0,4,27]]],[[[10,18,0,21,53]],[[25,18,0,23,26]],[[52,0,0,2,17]]],[[[11,0,0,4,26]],[[25,24,0,29,25]],[[53,0,0,2,15]]],[[[11,5,0,9,35]],[[25,30,0,35,37]],[[53,3,0,5,20]]],[[[11,10,0,14,37]],[[25,36,0,41,19]],[[54,0,0,1,25]]],[[[11,15,0,19,20]],[[25,42,0,47,34]],[[54,2,0,3,21]]],[[[11,20,0,24,29]],[[26,0,0,5,27]],[[55,0,0,2,14]]],[[[12,0,0,4,25]],[[26,6,0,11,12]],[[56,0,0,0,24]]],[[[12,5,0,9,13]],[[27,0,0,3,18]],[[57,0,0,3,15]]],[[[12,10,0,14,28]],[[27,4,0,7,13]],[[57,4,0,6,27]]],[[[12,15,0,19,7]],[[27,8,0,10,11]],[[57,7,0,9,38]]],[[[12,20,0,24,30]],[[27,11,0,13,8]],[[57,10,0,12,24]]],[[[12,25,0,28,29]],[[28,0,0,2,20]],[[58,0,0,2,17]]],[[[13,0,0,5,41]],[[29,0,0,2,14]],[[58,3,0,4,19]]],[[[13,6,0,11,15]],[[29,3,0,5,13]],[[59,0,0,2,21]]],[[[13,12,0,17,33]],[[29,6,0,8,14]],[[59,3,0,4,13]]],[[[13,18,0,23,26]],[[30,0,0,0,20],[31,0,0,3,10]],[[60,0,0,2,17]]],[[[13,24,0,29,26]],[[32,0,0,3,12]],[[61,0,0,2,23]]],[[[13,30,0,35,22]],[[32,4,0,6,19]],[[61,3,0,4,20]]],[[[14,0,0,4,16]],[[33,0,0,2,18],[34,0,0,2,18]],[[62,0,0,0,12],[63,0,0,0,14],[64,0,0,0,24]]],[[[14,5,0,9,43]],[[35,0,0,2,19],[36,0,0,1,22]],[[65,0,0,4,13]]],[[[15,0,0,6,72]],[[37,0,0,3,13]],[[65,5,0,9,10]]],[[[15,7,0,12,30]],[[37,4,0,8,16]],[[65,10,0,13,19]]],[[[16,0,0,4,13]],[[37,9,0,13,20]],[[65,14,0,17,23]]],[[[16,5,0,9,2]],[[38,0,0,3,5]],[[65,18,0,21,20]]]],"180":[[[[0,0,0,4,31]],[[17,0,0,1,12]]],[[[17,2,0,5,29]],[[39,0,0,2,16]]],[[[0,5,0,9,31]],[[17,6,0,8,34]]],[[[17,9,0,11,24]],[[39,3,0,5,33]]],[[[0,10,0,14,20]],[[17,12,0,13,21]]],[[[17,14,0,17,20]],[[39,6,0,8,37]]],[[[0,15,0,19,17]],[[17,18,0,20,33]]],[[[17,21,0,23,24]],[[39,9,0,11,49]]],[[[0,20,0,24,33]],[[17,24,0,26,22]]],[[[17,27,0,29,30]],[[39,12,0,14,38]]],[[[0,25,0,29,42]],[[17,30,0,30,39]]],[[[17,31,0,35,32]],[[39,15,0,17,34]]],[[[0,30,0,34,28]],[[17,36,0,37,40]]],[[[17,38,0,41,16]],[[39,18,0,20,45]]],[[[0,35,0,39,22]],[[18,0,0,1,11]]],[[[18,2,0,5,9]],[[39,21,0,23,50]]],[[[0,40,0,44,27]]],[[[18,6,0,11,7]],[[39,24,0,25,73]]],[[[0,45,0,49,25]],[[18,12,0,14,4]]],[[[18,15,0,17,49]],[[39,26,0,27,19]]],[[[1,0,0,4,22]],[[18,18,0,20,12]]],[[[18,21,0,23,9]],[[40,0,0,2,34]]],[[[1,5,0,9,28]],[[18,24,0,25,11]]],[[[18,26,0,29,11]],[[40,3,0,5,55]]],[[[1,10,0,14,26]],[[18,30,0,32,21]]],[[[18,33,0,35,11]],[[40,6,0,8,49]]],[[[1,15,0,19,25]],[[18,36,0,37,21]]],[[[18,38,0,41,10]],[[40,9,0,11,43]]],[[[1,20,0,24,39]],[[18,42,0,42,4]]],[[[18,43,0,47,13]],[[40,12,0,13,71]]],[[[1,25,0,29,37]]],[[[18,48,0,53,6]],[[40,14,0,15,19]]],[[[1,30,0,34,34]],[[18,54,0,57,10]]],[[[18,58,0,59,11]],[[41,0,0,2,37]]],[[[1,35,0,39,37]],[[18,60,0,60,7]]],[[[18,61,0,65,19]],[[41,3,0,5,48]]],[[[2,0,0,4,18]],[[18,66,0,70,23]]],[[[18,71,0,71,19]],[[41,6,0,8,61]]],[[[2,5,0,9,19]],[[18,72,0,76,19]]],[[[18,77,0,77,71]],[[41,9,0,11,58]]],[[[2,10,0,14,32]]],[[[18,78,0,83,11]],[[41,12,0,14,31]]],[[[2,15,0,18,36]],[[18,84,0,87,17]]],[[[18,88,0,89,16]],[[41,15,0,17,42]]],[[[2,19,0,22,43]],[[18,90,0,92,4]]],[[[18,93,0,95,12]],[[41,18,0,20,37]]],[[[2,23,0,26,33]],[[18,96,0,100,7]]],[[[18,101,0,101,27]],[[41,21,0,23,52]]],[[[3,0,0,4,30]],[[18,102,0,103,34]]],[[[18,104,0,107,12]],[[42,0,0,2,35]]],[[[3,5,0,9,35]],[[18,108,0,108,30]]],[[[18,109,0,113,7]],[[42,3,0,5,70]]],[[[3,10,0,14,40]],[[18,114,0,117,28],[18,118,0,118,47]]],[[[18,118,48,118,175],[18,119,0,119,6]],[[42,6,0,8,40]]],[[[3,15,0,18,21]],[[18,120,0,124,4]]],[[[18,125,0,125,5]],[[42,9,0,11,49]]],[[[3,19,0,22,29]],[[18,126,0,126,4]]],[[[18,127,0,131,17]],[[42,12,0,14,26]]],[[[3,23,0,26,22]],[[18,132,0,134,20]]],[[[18,135,0,137,7]],[[42,15,0,17,39]]],[[[3,27,0,31,41]]],[[[18,138,0,143,14]],[[42,18,0,20,24]]],[[[3,32,0,35,12]],[[18,144,0,144,20]]],[[[18,145,0,149,5]],[[43,0,0,2,25]]],[[[4,0,0,4,32]],[[19,0,0,0,32]]],[[[19,1,0,5,34]],[[43,3,0,5,14]]],[[[4,5,0,9,21]],[[19,6,0,8,17]]],[[[19,9,0,10,30]],[[43,6,0,8,42]]],[[[4,10,0,14,22]],[[19,11,0,12,24]]],[[[19,13,0,15,32]],[[43,9,0,11,24]]],[[[4,15,0,19,19]],[[19,16,0,18,28]]],[[[19,19,0,20,30]],[[43,12,0,14,40]]],[[[4,20,0,24,18]],[[19,21,0,22,34]]],[[[19,23,0,25,27]],[[43,15,0,17,27]]],[[[4,25,0,29,19]],[[19,26,0,27,27]]],[[[19,28,0,30,30]],[[43,18,0,20,39]]],[[[4,30,0,33,11]],[[20,0,0,1,25]]],[[[20,2,0,5,11]],[[43,21,0,23,26]]],[[[5,0,0,4,14]],[[20,6,0,8,17]]],[[[20,9,0,11,13]],[[43,24,0,27,30]]],[[[5,5,0,9,42]]],[[[21,0,0,3,15]],[[44,0,0,2,30]]],[[[5,10,0,14,62]]],[[[21,4,0,7,13]],[[44,3,0,5,22]]],[[[5,15,0,19,8]],[[22,0,0,1,21]]],[[[22,2,0,5,12]],[[44,6,0,8,32]]],[[[5,20,0,23,32]],[[22,6,0,7,21]]],[[[22,8,0,11,5]],[[44,9,0,11,20]]],[[[6,0,0,4,30]],[[22,12,0,12,21]]],[[[22,13,0,17,6]],[[44,12,0,15,26]]],[[[6,5,0,8,56]],[[22,18,0,18,24]]],[[[22,19,0,23,22]],[[45,0,0,2,22]]],[[[6,9,0,12,24]],[[22,24,0,26,12]]],[[[22,27,0,29,32]],[[45,3,0,5,19]]],[[[6,13,0,16,12]],[[22,30,0,32,23]]],[[[22,33,0,35,21]],[[45,6,0,8,26]]],[[[6,17,0,20,24]],[[22,36,0,37,21]]],[[[22,38,0,41,24]],[[45,9,0,11,30]]],[[[7,0,0,3,21]],[[22,42,0,43,27]]],[[[22,44,0,47,21]],[[45,12,0,13,39]]],[[[8,0,0,4,11]],[[22,48,0,49,10]]],[[[22,50,0,53,16]],[[45,14,0,15,23]]],[[[8,5,0,9,26]],[[22,54,0,55,11]]],[[[22,56,0,59,21]],[[46,0,0,2,17]]],[[[8,10,0,14,34]]],[[[22,60,0,65,23]],[[46,3,0,5,17]]],[[[8,15,0,18,23]],[[23,0,0,1,36]]],[[[23,2,0,5,29]],[[46,6,0,8,14]]],[[[8,19,0,22,28]],[[23,6,0,6,33]]],[[[23,7,0,11,16]],[[46,9,0,10,32]]],[[[8,23,0,26,11]],[[23,12,0,12,26]]],[[[23,13,0,17,22]],[[46,11,0,12,13]]],[[[8,27,0,30,12]],[[23,18,0,20,13]]],[[[23,21,0,23,9]],[[47,0,0,2,28]]],[[[9,0,0,4,24]],[[23,23,0,24,37]]],[[[23,25,0,29,23]],[[47,3,0,5,17]]],[[[9,5,0,9,18]],[[23,30,0,31,43]]],[[[23,32,0,35,31]],[[48,0,0,2,20]]],[[[9,10,0,14,36]],[[23,36,0,36,20]]],[[[23,37,0,41,21]],[[48,3,0,5,23]]],[[[9,15,0,19,25]]],[[[23,42,0,46,6]],[[49,0,0,1,29]]],[[[9,20,0,23,24]],[[23,47,0,48,38]]],[[[23,49,0,51,33]],[[49,2,0,3,22]]],[[[10,0,0,4,17]],[[24,0,0,0,21]]],[[[24,1,0,4,21]],[[50,0,0,1,22]]],[[[10,5,0,8,27]]],[[[10,9,0,9,28]],[[25,0,0,5,13]],[[50,2,0,3,17]]],[[[10,10,0,13,30]],[[25,6,0,6,26]]],[[[25,7,0,11,27]],[[51,0,0,2,12]]],[[[10,14,0,17,45]],[[25,12,0,13,22]]],[[[25,14,0,17,31]],[[51,3,0,4,27]]],[[[10,18,0,21,53]],[[25,18,0,19,48]]],[[[25,20,0,23,26]],[[52,0,0,2,17]]],[[[11,0,0,4,26]],[[25,24,0,25,20]]],[[[25,26,0,29,25]],[[53,0,0,2,15]]],[[[11,5,0,9,35]],[[25,30,0,31,31]]],[[[25,32,0,35,37]],[[53,3,0,5,20]]],[[[11,10,0,14,37]],[[25,36,0,37,22]]],[[[25,38,0,41,19]],[[54,0,0,1,25]]],[[[11,15,0,19,20]],[[25,42,0,42,26]]],[[[25,43,0,47,34]],[[54,2,0,3,21]]],[[[11,20,0,24,29]],[[26,0,0,1,48]]],[[[26,2,0,5,27]],[[55,0,0,2,14]]],[[[12,0,0,4,25]]],[[[26,6,0,11,12]],[[56,0,0,0,24]]],[[[12,5,0,7,39]]],[[[12,8,0,9,13]],[[27,0,0,3,18]],[[57,0,0,3,15]]],[[[12,10,0,13,16]]],[[[12,14,0,14,28]],[[27,4,0,7,13]],[[57,4,0,6,27]]],[[[12,15,0,19,7]]],[[[27,8,0,10,11]],[[57,7,0,9,38]]],[[[12,20,0,24,30]]],[[[27,11,0,13,8]],[[57,10,0,12,24]]],[[[12,25,0,28,29]],[[28,0,0,0,19]]],[[[28,1,0,2,20]],[[58,0,0,2,17]]],[[[13,0,0,4,13]]],[[[13,5,0,5,41]],[[29,0,0,2,14]],[[58,3,0,4,19]]],[[[13,6,0,11,15]]],[[[29,3,0,5,13]],[[59,0,0,2,21]]],[[[13,12,0,16,18]]],[[[13,17,0,17,33]],[[29,6,0,8,14]],[[59,3,0,4,13]]],[[[13,18,0,23,26]]],[[[30,0,0,0,20]],[[31,0,0,3,10]],[[60,0,0,2,17]]],[[[13,24,0,28,35]]],[[[13,29,0,29,26]],[[32,0,0,3,12]],[[61,0,0,2,23]]],[[[13,30,0,34,26]]],[[[13,35,0,35,22]],[[32,4,0,6,19]],[[61,3,0,4,20]]],[[[14,0,0,4,16]],[[33,0,0,0,14]]],[[[33,1,0,2,18]],[[34,0,0,2,18]],[[62,0,0,0,12]],[[63,0,0,0,14]],[[64,0,0,0,24]]],[[[14,5,0,9,43]],[[35,0,0,0,17]]],[[[35,1,0,2,19]],[[36,0,0,1,22]],[[65,0,0,4,13]]],[[[15,0,0,6,72]]],[[[37,0,0,3,13]],[[65,5,0,9,10]]],[[[15,7,0,11,46]]],[[[15,12,0,12,30]],[[37,4,0,8,16]],[[65,10,0,13,19]]],[[[16,0,0,4,13]],[[37,9,0,10,16]]],[[[37,11,0,13,20]],[[65,14,0,17,23]]],[[[16,5,0,9,2]],[[38,0,0,1,16]]],[[[38,2,0,3,5]],[[65,18,0,21,20]]]]};
+  var DAYS_NAME = { '90': '90 Days Through the Bible', '180': '180 Days Through the Bible' };
+  var _days = {};
+  function daysMap(key) {
+    if (_days[key]) return _days[key];
+    var list = PLAN_DAYS[key];
+    if (!list) return null;
+    var order = [], pos = new Int32Array(TOTAL_VERSES), dayStart = [], partStart = [];
+    for (var i = 0; i < TOTAL_VERSES; i++) pos[i] = -1;
+    list.forEach(function (day) {
+      dayStart.push(order.length);
+      var ps = [];
+      day.forEach(function (part) {
+        ps.push(order.length);
+        part.forEach(function (r) {
+          for (var c = r[1]; c <= r[3]; c++) {
+            var v0 = (c === r[1]) ? r[2] : 0, v1 = (c === r[3]) ? r[4] : COUNTS[r[0]][1][c] - 1;
+            for (var v = v0; v <= v1; v++) {
+              var gi = refToIndex(r[0], c, v);
+              if (pos[gi] >= 0) continue;                 // P9 — never a verse twice
+              pos[gi] = order.length; order.push(gi);
+            }
+          }
+        });
+      });
+      partStart.push(ps);
+    });
+    dayStart.push(order.length);
+    _days[key] = { order: order, pos: pos, dayStart: dayStart, partStart: partStart, days: list.length };
+    return _days[key];
+  }
+  function isDaysPlan(plan) { return !!plan && plan.scopeType === 'days'; }
+  // Which day a scope position falls in, and which part of that day.
+  function daysAt(plan, p) {
+    var m = daysMap(plan.daysKey);
+    if (!m) return null;
+    if (p >= m.order.length) p = m.order.length - 1;
+    var d = 0;
+    while (d + 1 < m.days && m.dayStart[d + 1] <= p) d++;
+    var parts = m.partStart[d], k = 0;
+    for (var j = 0; j < parts.length; j++) if (parts[j] <= p) k = j;
+    // Parts whose verses were all read before (P9) take no place of their own.
+    var shown = parts.filter(function (st, j) { var en = (j + 1 < parts.length) ? parts[j + 1] : m.dayStart[d + 1]; return en > st; });
+    var at = shown.indexOf(parts[k]);
+    return { day: d + 1, days: m.days, part: (at < 0 ? 0 : at) + 1, parts: shown.length,
+             start: m.dayStart[d], end: m.dayStart[d + 1] };
+  }
+  // P3 — the day of the next unread verse; how much of it is read.
+  function daysNow(plan) {
+    var bits = bitsFromB64(plan.read, plan.size), p = plan.pointer;
+    while (p < plan.size && bitGet(bits, p)) p++;
+    if (p >= plan.size) return null;
+    var at = daysAt(plan, p);
+    var read = 0;
+    for (var q = at.start; q < at.end; q++) if (bitGet(bits, q)) read++;
+    at.read = read; at.size = at.end - at.start; at.pos = p;
+    return at;
+  }
+  // Days still holding an unread verse, from the current one on.
+  function daysLeft(plan) {
+    var m = daysMap(plan.daysKey), bits = bitsFromB64(plan.read, plan.size), n = 0;
+    for (var d = 0; d < m.days; d++) {
+      for (var q = m.dayStart[d]; q < m.dayStart[d + 1]; q++) if (!bitGet(bits, q)) { n++; break; }
+    }
+    return n;
+  }
+  /* P5 — Fresh or Merge. Merge: every verse already read in the chosen plan
+     is ticked here, and the old plan closes into this one. Finishing this
+     plan is finishing that read: the badges count books by the lap, once. */
+  function makeDaysPlan(state, key, mergeId) {
+    var m = daysMap(key);
+    if (!m) return null;
+    var plan = {
+      id: 'p' + (++state.planSeq), name: DAYS_NAME[key], scopeType: 'days', daysKey: key,
+      scopeBooks: null, scopeRefs: null, days: m.days, created: todayStr(), countEverything: false,
+      read: '', pointer: 0, todayDate: null, todayCount: 0, featured: false, target: null,
+      credit: 'From Strive: The Bible for Men (Zondervan).'
+    };
+    plan.size = m.order.length;
+    var bits = bitsNew(plan.size);
+    var old = mergeId ? getPlan(state, mergeId) : null;
+    if (old) {
+      var ob = bitsFromB64(old.read, old.size);
+      for (var i = 0; i < old.size; i++) {
+        if (!bitGet(ob, i)) continue;
+        var gi = scopeIndexAt(old, i), p = gi >= 0 ? m.pos[gi] : -1;
+        if (p >= 0) bitSet(bits, p);
+      }
+      plan.read = b64FromBits(bits);
+      var pp = 0; while (pp < plan.size && bitGet(bits, pp)) pp++;
+      plan.pointer = pp;
+      plan.mergedFrom = old.name;
+      state.plans = state.plans.filter(function (x) { return x.id !== old.id; });
+      if (state.activePlanId === old.id) state.activePlanId = null;
+    }
+    state.plans.push(plan);
+    if (!state.activePlanId) state.activePlanId = plan.id;
+    return plan;
+  }
+  /* P6 — the same plan at half pace: every verse read stays read. */
+  function daysToHalf(state, plan) {
+    if (!isDaysPlan(plan) || plan.daysKey !== '90') return null;
+    var to = daysMap('180'), from = daysMap('90');
+    var ob = bitsFromB64(plan.read, plan.size), nb = bitsNew(to.order.length);
+    for (var i = 0; i < plan.size; i++) if (bitGet(ob, i)) bitSet(nb, to.pos[from.order[i]]);
+    plan.daysKey = '180'; plan.name = DAYS_NAME['180']; plan.days = to.days;
+    plan.size = to.order.length; plan.read = b64FromBits(nb);
+    var p = 0; while (p < plan.size && bitGet(nb, p)) p++;
+    plan.pointer = p;
+    return plan;
   }
 
   // ---------- Plans ----------
@@ -499,6 +666,7 @@
   // end date is therefore never computed from plan.days — always from what is
   // actually left, divided by the number in force today.
   function planDaysLeft(plan) {
+    if (isDaysPlan(plan)) return planRemaining(plan) > 0 ? daysLeft(plan) : 0;   // P3
     if (!plan || !plan.target) return 0;
     var left = planRemaining(plan);
     if (left <= 0) return 0;
@@ -717,6 +885,18 @@
   // a different one if life has moved. If the gap has closed, nothing is said.
   function ladderOffer(state, now) {
     var plan = state.activePlanId ? getPlan(state, state.activePlanId) : null;
+    /* v1.1.10, P6 — 90 Days, when days keep going unfinished: the weekly
+       check offers the same plan at half pace. Nothing is ever offered to a
+       180, and no number is changed: the readings are the book's. */
+    if (isDaysPlan(plan)) {
+      if (plan.daysKey !== '90' || planRemaining(plan) <= 0) return null;
+      var hg = planGap(state, { target: Math.ceil(plan.size / 90), created: plan.created }, now);
+      if (hg.days < LADDER[0].days) return null;
+      return {
+        level: 1, days: hg.days, voice: 'half', half: true, planId: plan.id, suggested: null,
+        text: 'You showed up when you could. That\u2019s what matters. Want the same readings at half the pace \u2014 180 Days Through the Bible?'
+      };
+    }
     if (!plan || !plan.target) return null;
     var gap = planGap(state, plan, now);
     if (!gap.days) return null;
@@ -749,6 +929,13 @@
   function ladderAccept(state, offer) {
     var plan = getPlan(state, offer.planId);
     if (!plan) return null;
+    if (offer.half) {                                  // P6
+      daysToHalf(state, plan);
+      state.ladder = state.ladder || {};
+      state.ladder.offer = null;
+      state.ladder.lastCheck = todayStr();
+      return plan;
+    }
     plan.target = Math.max(1, Math.min(offer.suggested, plan.target));
     plan.days = Math.ceil(planRemaining(plan) / plan.target);
     state.ladder = state.ladder || {};
@@ -825,6 +1012,7 @@
     if (!prayRunning(state)) return null;
     state.prayRun.left = prayLeftMs(state, now);
     state.prayRun.endsAt = null;
+    state.prayRun.pd = todayStr(now);      // v1.1.10, 394 — offered until midnight
     return state.prayRun;
   }
   function prayResume(state, now) {
@@ -835,6 +1023,11 @@
   }
   // ✕ ends it instantly and in silence. Nothing is lost, so nothing is asked.
   function prayCancel(state) { state.prayRun = null; }
+  // v1.1.10, 394 — a paused prayer stays on offer until midnight; the next
+  // morning it is gone, and the time already prayed still counts.
+  function prayStale(state, now) {
+    return !!(prayIsPaused(state) && state.prayRun.pd && state.prayRun.pd !== todayStr(now));
+  }
   function prayExpired(state, now) {
     return prayRunning(state) && prayLeftMs(state, now) <= 0;
   }
@@ -1166,6 +1359,9 @@
         // v1.1.5, Decision 227 — a square carries the mark without the words.
         // A copy that still has the words is never replaced by one without.
         if (out.nlt.kept[nk] && out.nlt.kept[nk].t && !(src[nk] && src[nk].t)) continue;
+        // 1.1.10 — of two copies with words, the more recently fetched stands.
+        if (out.nlt.kept[nk] && out.nlt.kept[nk].t && src[nk] && src[nk].t &&
+            (out.nlt.kept[nk].at || 0) > (src[nk].at || 0)) continue;
         out.nlt.kept[nk] = src[nk];
       }
     });
@@ -1173,6 +1369,7 @@
 
     // v1.1.8 (331) — Tithe of the Day: each device's seconds, joined.
     out.tithe = titheMerge(mine, theirs);
+    out.repair = repairMerge(mine, theirs);                        // v1.1.10 — 400
 
     // Settings stay this device's own — card position and pop-up timing
     // belong to the device, not to the reading.
@@ -3572,9 +3769,156 @@
   }
 
   // ---------- Exports ----------
+
+  /* ============================================================
+     v1.1.10 — Repair the Breach (358, 400, 401)
+     "Losing a streak is like a broken bridge that needs to be mended."
+     Isaiah 58:12 — "the repairer of the breach".
+
+     The streak is a bridge; each missed day is a broken section. One
+     breach = one missed day. When a streak breaks, the old bridge is kept
+     waiting here with its sections. A section is mended with stones EARNED
+     IN ONE DAY — 1,000 on the day the reader comes back, then +50 a day
+     (demurrage, like a road-offence ticket), up to 1,350 on the 7th day after.
+     Of those, no more than 720 (one hour) may come from the away timer; the
+     rest comes from the Word and prayer in the app. After that, stones can
+     no longer mend it — only a free King Repair can, at any time: one for
+     every week finished as King. One day's stones mend one section.
+     Mending every section joins the bridges: 137 + the mended day + 3 = 141.
+     ============================================================ */
+  var REPAIR_BASE = 1000, REPAIR_STEP = 50, REPAIR_DAYS = 7, REPAIR_AWAY = 720, REPAIR_MAX_GAP = 30;
+  function repairMigrate(state) {
+    if (!state.repair || typeof state.repair !== 'object') state.repair = { breach: null, kingUsed: 0, paid: [] };
+    if (!state.repair.paid) state.repair.paid = [];
+    if (state.repair.kingUsed === undefined) state.repair.kingUsed = 0;
+    return state.repair;
+  }
+  // Called from rollover, at the moment a streak is found broken.
+  function repairOpen(state, oldDays, oldLast, now) {
+    var rp = repairMigrate(state);
+    if (!oldDays || !oldLast) return;
+    var today = todayStr(now), missed = [];
+    var d = addDays(oldLast, 1);
+    while (d < today && missed.length <= REPAIR_MAX_GAP) { missed.push(d); d = addDays(d, 1); }
+    if (!missed.length || missed.length > REPAIR_MAX_GAP) { rp.breach = null; return; }
+    // A new break replaces any older bridge still waiting: the reader is on a
+    // new bridge now, and only the one just broken can be joined to it.
+    rp.breach = { old: oldDays, oldLast: oldLast, back: today, gaps: missed, mended: [] };
+  }
+  function repairOpenNow(state) {
+    var rp = repairMigrate(state), b = rp.breach;
+    return !!(b && b.gaps && b.mended.length < b.gaps.length);
+  }
+  function repairDaysSince(state, now) {
+    var b = repairMigrate(state).breach;
+    return b ? daysBetween(b.back, todayStr(now)) : 0;
+  }
+  function repairPrice(state, now) {
+    var n = repairDaysSince(state, now);
+    if (n > REPAIR_DAYS) return null;                       // stones can no longer mend it
+    return REPAIR_BASE + REPAIR_STEP * Math.max(0, n);
+  }
+  // Today's stones as Repair counts them: away time is capped at one hour.
+  function repairStonesToday(state, now) {
+    var d = titheDay(state, todayStr(now));
+    var away = Math.min(Math.floor(d.a / 5), REPAIR_AWAY);
+    return Math.floor((d.r + d.p) / 5) + away;
+  }
+  function repairKingFree(state) {
+    var counts = titheTitles(state).counts || {};
+    return Math.max(0, (counts.king || 0) - (repairMigrate(state).kingUsed || 0));
+  }
+  function repairInfo(state, now) {
+    var rp = repairMigrate(state), b = rp.breach;
+    if (!repairOpenNow(state)) return null;
+    var price = repairPrice(state, now), have = repairStonesToday(state, now);
+    var paidToday = rp.paid.indexOf(todayStr(now)) >= 0;
+    return {
+      old: b.old, gaps: b.gaps.slice(), mended: b.mended.slice(), back: b.back,
+      price: price, have: have, paidToday: paidToday,
+      canStones: price !== null && !paidToday && have >= price,
+      kingFree: repairKingFree(state),
+      next: b.gaps.filter(function (g) { return b.mended.indexOf(g) < 0; })[0]
+    };
+  }
+  // how: 'stones' | 'king'. Mends the earliest broken section.
+  function repairMend(state, how, now) {
+    var info = repairInfo(state, now);
+    if (!info) return { ok: false, why: 'none' };
+    var rp = repairMigrate(state), b = rp.breach;
+    if (how === 'king') {
+      if (info.kingFree < 1) return { ok: false, why: 'king' };
+      rp.kingUsed = (rp.kingUsed || 0) + 1;
+    } else {
+      if (!info.canStones) return { ok: false, why: info.price === null ? 'late' : (info.paidToday ? 'today' : 'short') };
+      rp.paid.push(todayStr(now));
+      if (rp.paid.length > 60) rp.paid.shift();
+    }
+    b.mended.push(info.next);
+    if (b.mended.length >= b.gaps.length) {
+      // The bridges join: the old streak, every mended day, and today's.
+      var t = todayStr(now), y = yesterdayStr(now);
+      var cur = (state.streak.last === t || state.streak.last === y) ? state.streak.days : 0;
+      state.streak.days = b.old + b.gaps.length + cur;
+      if (!cur) state.streak.last = b.gaps[b.gaps.length - 1];
+      rp.breach = null;
+      return { ok: true, joined: true, days: state.streak.days };
+    }
+    return { ok: true, joined: false };
+  }
+  // Two devices: the newer breach stands; mended sections and King repairs used are joined.
+  function repairMerge(mine, theirs) {
+    var a = repairMigrate(mine), b = repairMigrate(theirs);
+    var out = { breach: null, kingUsed: Math.max(a.kingUsed || 0, b.kingUsed || 0), paid: [] };
+    a.paid.concat(b.paid).forEach(function (d) { if (out.paid.indexOf(d) < 0) out.paid.push(d); });
+    out.paid.sort();
+    var ba = a.breach, bb = b.breach;
+    if (ba && bb && ba.oldLast === bb.oldLast) {
+      var m = JSON.parse(JSON.stringify(ba));
+      bb.mended.forEach(function (g) { if (m.mended.indexOf(g) < 0) m.mended.push(g); });
+      out.breach = m;
+    } else out.breach = JSON.parse(JSON.stringify((ba && (!bb || ba.oldLast > bb.oldLast)) ? ba : (bb || null)));
+    return out;
+  }
+
+  /* ---------- v1.1.10, Decision 402 — the week so far ----------
+     The week runs 6pm Saturday to 6pm Saturday, exactly as the King title is
+     judged (titheWeekSum above uses the same boundary). Late on Saturday the
+     week starts afresh while the daily total still shows the whole day. */
+  function titheWeekSoFar(state, now) {
+    var t = titheMigrate(state);
+    now = now || Date.now();
+    var sat = tLastSat(now), today = todayStr(now);
+    var secs = titheDay(state, sat).e, days = 0, kept = 0, d = tAddDays(sat, 1);
+    while (d <= today) {
+      var dd = titheDay(state, d);
+      var part = (d === tAddDays(sat, 7)) ? Math.max(0, dd.t - dd.e) : dd.t;
+      secs += part; days++;
+      if (dd.t >= t.target) kept++;
+      d = tAddDays(d, 1);
+    }
+    return { days: days, kept: kept, secs: secs, from: sat };
+  }
+  /* ---------- v1.1.10 (393 item 4) — how stones are shown ----------
+     "Rocks & stones" (the default) or "Stones only", for the chip and the
+     card's line. The Tithe screen always shows both. */
+  function titheStoneCount(secs) { return Math.floor(Math.max(0, secs) / TITHE_STONE); }
+  function titheShowText(state, secs) {
+    var only = state && state.settings && state.settings.stoneShow === 'stones';
+    if (!only) return titheStoneText(secs);
+    var n = titheStoneCount(secs);
+    return n.toLocaleString() + (n === 1 ? ' stone' : ' stones');
+  }
+
   var Engine = {
     COUNTS: COUNTS, BOOKS: BOOKS, TOTAL_VERSES: TOTAL_VERSES, OT_END: OT_END,
     refToIndex: refToIndex, indexToRef: indexToRef, refLabel: refLabel,
+    bitsFromB64: bitsFromB64, bitGet: bitGet,
+    isDaysPlan: isDaysPlan, daysNow: daysNow, daysLeft: daysLeft, makeDaysPlan: makeDaysPlan, daysToHalf: daysToHalf, DAYS_NAME: DAYS_NAME,
+    repairInfo: repairInfo, repairMend: repairMend, repairOpenNow: repairOpenNow, repairMerge: repairMerge,
+    repairPrice: repairPrice, repairStonesToday: repairStonesToday, repairMigrate: repairMigrate,
+    titheWeekSoFar: titheWeekSoFar, titheShowText: titheShowText, titheStoneCount: titheStoneCount,
+    prayStale: prayStale,       // v1.1.10 — the chapter view reads the ✓ marks
     newState: newStateFull, rollover: rollover, todayStr: todayStr,
     countRead: countRead,
     makePlan: makePlan, previewPlan: previewPlan, getPlan: getPlan,
@@ -3642,6 +3986,7 @@
     audioMark: audioMark, repairCatchUpLaps: repairCatchUpLaps,
     // v1.1.4 (NLT), Decision 199
     NLT_CAP: NLT_CAP, nltKeptCount: nltKeptCount, nltWords: nltWords,
+    nltWordsVersion: nltWordsVersion, nltExpire: nltExpire,
     nltCanKeep: nltCanKeep, nltKeep: nltKeep, nltDrop: nltDrop, nltTrim: nltTrim,
     loadState: loadState, saveState: saveState, KEY: KEY,
     // v1.1.5 — the room locked on the device (234–237) and sync (238–242)

@@ -22,7 +22,6 @@
   var randPos = -1;
   var momentTimer = null;
   var cuPlanId = null;
-  var cmpOn = false;      // compare: a sitting, like the flip. Nothing is written down.
 
   function verseText(b, c, v) { return BIBLE[b][1][c][v]; }
   function verseNote(b, c, v) { return NOTES[b + '.' + c + '.' + v] || ''; }
@@ -82,7 +81,20 @@
        no progress bar and no ladder" (v16.1 §4). v1.0.9 shipped without this
        guard and rendered "🎯 0 / null" on every Well, which is developer output
        in front of a reader. The pill belongs to a target; no target, no pill. */
-    if (plan && plan.target) {
+    if (plan && E.isDaysPlan(plan)) {
+      var dn = E.daysNow(plan);
+      bp.style.display = dn ? '' : 'none';
+      if (dn) {
+        var dp = Math.min(100, Math.round(100 * dn.read / Math.max(1, dn.size)));
+        // Built as nodes, so the add-on's linter list does not grow (v15.2 §6).
+        while (bp.firstChild) bp.removeChild(bp.firstChild);
+        bp.appendChild(document.createTextNode('🎯 Day ' + dn.day + ' · ' + dn.read + ' / ' + dn.size + ' '));
+        var bar = document.createElement('span'); bar.className = 'bar';
+        var fill = document.createElement('span'); fill.style.width = dp + '%';
+        bar.appendChild(fill); bp.appendChild(bar);
+        bp.title = plan.name + ' — today\u2019s day';
+      }
+    } else if (plan && plan.target) {
       var pt = E.planTodayCount(plan);
       var pct = Math.min(100, Math.round(100 * pt / plan.target));
       bp.style.display = '';
@@ -93,7 +105,7 @@
       bp.style.display = 'none';
     }
     $('badgeCount').textContent = '📖 ' + state.today.count + ' verse' + (state.today.count === 1 ? '' : 's') + ' today';
-    $('badgeStreak').textContent = '🔥 ' + state.streak.days + '-day streak';
+    $('badgeStreak').textContent = '🔥 ' + state.streak.days + '-day streak' + (E.repairOpenNow(state) ? ' 🔧' : '');
     updateCatchChip(); // v10: plan may have changed (activate/delete/restore)
     if ($('dotsDot')) updateDots();   // v1.0.4: a new badge or offer may be waiting
   }
@@ -109,117 +121,144 @@
       el.innerHTML = cap ? '<span class="cap">' + esc(first) + '</span>' + esc(rest) : esc(t.slice(close + 2));
       if (cap) el.insertAdjacentHTML('afterbegin', '<div class="verse-foot" style="margin:0 0 8px">' + esc(t.slice(1, close)) + '</div>');
     } else {
-      el.innerHTML = cap ? '<span class="cap">' + esc(first) + '</span>' + esc(rest) : esc(t);
+      plainInto(el, t, cap);     // F3 — the BSB opens with quotation marks too
     }
   }
   // v1.1.5 — built as nodes, not markup, as every new control has been since
   // v1.1.0, so the add-on's linter list does not grow (v15.2 §6's practice).
+  /* F3 — a verse opening with a quotation mark: the big letter is the first
+     LETTER, and the mark sits small beside it inside the same block. */
+  function capSplit(t) {
+    var m = /^([“"‘'«(]+)(\S)/.exec(t);
+    return m ? { q: m[1], ch: m[2], rest: t.slice(m[0].length) } : { q: '', ch: t.charAt(0), rest: t.slice(1) };
+  }
   function plainInto(el, t, cap) {
     if (!cap) { el.textContent = t; return; }
     while (el.firstChild) el.removeChild(el.firstChild);
+    var sp = capSplit(t);
     var c = document.createElement('span');
-    c.className = 'cap'; c.textContent = t.charAt(0);
+    c.className = 'cap';
+    if (sp.q) { var q = document.createElement('span'); q.className = 'cap-q'; q.textContent = sp.q; c.appendChild(q); }
+    c.appendChild(document.createTextNode(sp.ch));
     el.appendChild(c);
-    el.appendChild(document.createTextNode(t.slice(1)));
+    el.appendChild(document.createTextNode(sp.rest));
   }
 
-  /* The reference line. The translation named on it is ALWAYS the translation
-     of the words underneath it — Decision 196's quiet lie is the app naming one
-     translation while showing another's words, and this is where that is
-     prevented. `name` of null leaves the line bare (the finished-plan screen). */
-  function refLine(text, name, both) {
+  /* The reference line. The Bible named on it is ALWAYS the Bible of the words
+     underneath it — Decision 196's quiet lie is the app naming one translation
+     while showing another's words, and this is where that is prevented.
+     Decision 416: a Bible standing in is named in the normal style, with a
+     small ⓘ beside it; nothing about it reads as lower. `name` of null leaves
+     the line bare (the finished-plan screen). */
+  function refLine(text, name, standIn) {
     $('verseRefText').textContent = text;
-    var sep = $('verseRefSep'), flip = $('btnFlip');
-    if (!name) { sep.style.display = 'none'; flip.style.display = 'none'; return; }
+    var sep = $('verseRefSep'), flip = $('btnFlip'), why = $('btnWhy');
+    if (!name) { sep.style.display = 'none'; flip.style.display = 'none'; why.style.display = 'none'; return; }
     sep.style.display = ''; flip.style.display = '';
-    flip.textContent = both ? (name + ' + ' + both) : name;
+    flip.textContent = name;
+    why.style.display = standIn ? '' : 'none';
+    // Decision 424 — while the BSB stands in, "BSB ⓘ" is in the ember of the
+    // warning line; the reference before it stays gold. Gold again when the
+    // chosen Bible returns.
+    flip.classList.toggle('standin', !!standIn);
+    why.classList.toggle('standin', !!standIn);
+  }
+  /* Decision 424 — the red line is said on the FIRST verse a Bible stands in,
+     by itself. After that only "BSB ⓘ" shows, and ⓘ gives the reason on a
+     tap. Said again when the Bible changes again. */
+  var standNoted = '';
+  function standInNote(top) {
+    if (!top || !top.wanted) { standNoted = ''; return; }
+    var k = top.wanted + '>' + top.id + '|' + top.why;
+    if (standNoted === k) return;
+    standNoted = k;
+    if (top.why === 'perm') return;              // that line already shows, with its button
+    if (!bibSaid) bibSaid = bibWhy(top);
   }
 
-  /* Decision 192 — in Random mode the NLT is barred, so the two controls that
-     would promise it are not offered. The name still shows, because the reader
-     must always be able to see what he is reading; it simply does not move. */
+  /* Compare is offered wherever more than one Bible can be shown. Random mode
+     stays with the Bibles on the phone (192), so it is not offered there. */
   function paintTools() {
-    var fixed = nltBarred();
-    $('btnCompare').style.display = fixed ? 'none' : '';
-    $('btnCompare').classList.toggle('on', cmpOn && !fixed);
-    $('btnFlip').disabled = fixed;
+    var fixed = bibBarred();
+    var cb = $('btnCompare');
+    cb.style.display = fixed ? 'none' : '';
+    cb.classList.toggle('on', cmpMode > 0 && !fixed);
+    cb.textContent = cmpMode === 2 ? '⇅ All' : '⇅';
+    cb.title = cmpMode === 0 ? 'Compare with your reference Bible'
+             : cmpMode === 1 ? 'Tap again for all your Bibles' : 'Tap again to go back';
   }
 
-  var lastFoot = '';
+  function bodyWords(t) {
+    return (t && t.charAt(0) === '[') ? t.slice(t.indexOf(']') + 2) : (t || '');
+  }
+  var lastFoot = '', shownTop = null;
   function showVerse(ref, foot) {
     var b = ref[0], c = ref[1], v = ref[2];
     lastFoot = foot || '';
-    var kjv = verseText(b, c, v);
-    var st = nltState(ref);
-    var nlt = nltTextFor(ref);
-    var showingKjv = (st !== 'nlt') || cmpOn;
     var tEl = $('verseText'), aEl = $('verseAlt');
+    var chosen = bibChosen();
+    var top = bibResolve(chosen, ref);
+    shownTop = top;
+    var multi = cmpMode > 0 && !bibBarred();
+    $('verseStage').classList.toggle('two-up', multi);
 
-    var cmp = cmpOn && !nltBarred();
-    $('verseStage').classList.toggle('two-up', cmp);
-    var onTop = nltTop();                      // which reading the flip has on top
-    // The second reading, quieter, under a rule and a name of its own.
-    function altBlock(label, words) {
-      aEl.style.display = '';
-      aEl.innerHTML = '';
-      var lab = document.createElement('div');
-      lab.className = 'alt-label';
-      lab.textContent = label;
-      var body = document.createElement('div');
-      body.className = 'alt-text';
-      if (!words) body.className = 'alt-text waiting-text';
-      body.textContent = words
-        ? ((words.charAt(0) === '[') ? words.slice(words.indexOf(']') + 2) : words)
-        : 'Loading the NLT…';
-      aEl.appendChild(lab); aEl.appendChild(body);
-    }
-
-    if (st === 'loading' && onTop) {
+    if (top.st === 'loading') {
       // Nothing is pretended while it is on its way. It says what it is doing.
       tEl.innerHTML = '';
-      tEl.textContent = 'Loading the NLT…';
+      tEl.textContent = 'Loading the ' + BIB[top.id].name + '…';
       tEl.classList.add('waiting-text');
-      aEl.style.display = 'none';
-      refLine(E.refLabel(b, c, v), 'NLT', null);
+      refLine(E.refLabel(b, c, v), BIB[top.id].name, null);
       $('btnFlip').classList.add('waiting');
-      showingKjv = false;
     } else {
       tEl.classList.remove('waiting-text');
       $('btnFlip').classList.remove('waiting');
-      if (st === 'loading' && cmp) {
-        /* Compare with the King James on top: his own reading is here at once,
-           and the second one says for itself that it is still coming. */
-        kjvInto(tEl, kjv, true);
-        altBlock('New Living Translation', '');
-        refLine(E.refLabel(b, c, v), 'KJV', null);
-      } else if (st === 'nlt' && cmp) {
-        // Decision 197 — both readings stacked, and the flip decides the top.
-        if (onTop) plainInto(tEl, nlt, true); else kjvInto(tEl, kjv, true);
-        altBlock(onTop ? 'King James Version' : 'New Living Translation', onTop ? kjv : nlt);
-        refLine(E.refLabel(b, c, v), onTop ? 'NLT' : 'KJV', onTop ? 'KJV' : 'NLT');
-      } else if (st === 'nlt' && onTop) {
-        plainInto(tEl, nlt, true);
-        aEl.style.display = 'none';
-        refLine(E.refLabel(b, c, v), 'NLT', null);
-      } else {
-        // Scripture is never withheld because a connection failed — the KJV is
-        // here at once, and the line underneath says why it is the KJV.
-        kjvInto(tEl, kjv, true);
-        aEl.style.display = 'none';
-        refLine(E.refLabel(b, c, v), 'KJV', null);
-      }
+      if (BIB[top.id].local) kjvInto(tEl, top.text, true); else plainInto(tEl, top.text, true);
+      refLine(E.refLabel(b, c, v), BIB[top.id].name, top.wanted ? top : null);
+      standInNote(top);
     }
-    paintNltLine(st);
-    paintTools();
-    if (nltWanted() && !nltOutToday()) nltEnsure(ref);
-    if (nltWanted() && !nltOutToday()) nltAhead(ref);
 
-    // v13: the translators' margin note, separated from Scripture and shown
-    // only if the reader asked for it. They are the 1611 translators' notes and
-    // belong to the King James text, so they show only while it is on screen.
+    // Decision 419 — compare: the reference Bible, or every Bible he ticked.
+    aEl.innerHTML = '';
+    aEl.style.display = 'none';
+    var shownIds = [top.id];
+    if (multi) {
+      var others = cmpMode === 1 ? [bibRef()] : bibTicked().filter(function (id) { return id !== chosen; });
+      others.forEach(function (id) {
+        if (shownIds.indexOf(id) >= 0) return;
+        var st = bibState(id, ref);
+        var box = document.createElement('div'); box.className = 'alt-one';
+        var lab = document.createElement('div'); lab.className = 'alt-label'; lab.textContent = BIB[id].long;
+        var body = document.createElement('div'); body.className = 'alt-text';
+        if (st === 'ok') { body.textContent = bodyWords(bibText(id, ref)); shownIds.push(id); }
+        else {
+          body.className = 'alt-text waiting-text';
+          body.textContent = st === 'loading' ? 'Loading the ' + BIB[id].name + '…'
+            : st === 'out' ? 'The monthly limit is reached until ' + apiOutUntilText() + '.'
+            : st === 'perm' ? 'Needs your permission to reach API.Bible.'
+            : st === 'missing' ? 'This verse is not in the ' + BIB[id].name + '.'
+            : st === 'joined' ? 'In the ' + BIB[id].name + ' these words are part of the verse before.'
+            : 'Needs a connection.';
+        }
+        box.appendChild(lab); box.appendChild(body);
+        aEl.appendChild(box);
+      });
+      if (aEl.firstChild) aEl.style.display = '';
+    }
+
+    paintNltLine(top);
+    paintTools();
+    bibWanted().forEach(function (id) { bibEnsure(id, ref); bibAhead(id, ref); });
+    // 413 — every licensed passage shown is reported, once per chapter per sitting.
+    shownIds.forEach(function (id) { if (BIB[id].api) fumsReport(id, b, c); });
+    // 355 — a marked licensed verse, opened, keeps its fresh words for 30 days more.
+    if (!top.wanted && BIB[top.id].api && top.text &&
+        (E.isFavorite(state, b, c, v) || E.isGem(state, b, c, v))) keepWords(ref);
+
+    // v13: the translators' margin note — the 1611 translators' notes belong
+    // to the King James text, so they show only while it is on screen.
     var note = verseNote(b, c, v);
     var nEl = $('verseNote');
-    if (note && state.settings.showNotes && showingKjv) { nEl.textContent = note; nEl.style.display = ''; }
+    if (note && state.settings.showNotes && top.id === 'kjv') { nEl.textContent = note; nEl.style.display = ''; }
     else { nEl.textContent = ''; nEl.style.display = 'none'; }
 
     $('verseFoot').textContent = foot || '';
@@ -231,45 +270,45 @@
     maybeMarkHint();
     updatePrevButton();
     renderBadges();
+    if (chapOpen) chapPaint();
   }
 
-  /* The line that states what is true. Never an instruction, never an apology,
-     and never a promise the app cannot keep — Decision 202 deliberately does
-     NOT say "until tomorrow", because Tyndale do not publish their reset hour
-     and their midnight is the early morning in Lagos. */
-  function paintNltLine(st) {
+  /* The line that states what is true, under the verse — used only where the
+     reader can do something about it (Firefox's permission), and for a one-off
+     word about this verse. Decision 416: the reason a Bible is standing in
+     comes from the ⓘ, on a tap; nothing else goes under the verse. */
+  function paintNltLine(top) {
     var el = $('nltLine');
     el.innerHTML = '';
-    var say = '';
-    if (st === 'off')     say = 'The NLT could not be reached. This is the King James Version.';
-    if (st === 'wrong')   say = 'Tyndale sent a different edition, not the NLT. This is the King James Version.';
-    if (st === 'out')     say = 'Today\u2019s NLT readings are used up. The King James Version is here.';
-    if (st === 'missing') say = 'This verse is not in the New Living Translation. This is the King James Version.';
-    if (st === 'random')  say = 'Random verses stay in the King James Version.';
-    if (st === 'perm')    say = 'The NLT comes from Tyndale over the internet, and Firefox needs your permission for that. This is the King James Version.';
-    if (nltSaid) say = say ? (say + ' ' + nltSaid) : nltSaid;
+    var say = bibSaid || '';
+    var perm = top && top.why === 'perm';
+    if (perm && !say) say = bibWhy(top);
     if (!say) { el.style.display = 'none'; return; }
     el.style.display = '';
     el.appendChild(document.createTextNode(say));
-    if (st === 'perm') {
+    if (perm) {
       var allow = document.createElement('button');
       allow.className = 'small-btn gold'; allow.style.marginTop = '8px'; allow.style.display = 'block';
-      allow.textContent = 'Allow the NLT';
-      allow.onclick = function (ev) { ev.stopPropagation(); nltAskPermission(); };
+      allow.textContent = 'Allow API.Bible';
+      allow.onclick = function (ev) { ev.stopPropagation(); apiAskPermission(); };
       el.appendChild(allow);
     }
-    // Decision 203 — the reader can tell him; nothing tells him on its own.
-    if (st === 'out' && LINKS.suggest) {
-      var a = document.createElement('a');
-      a.className = 'nlt-tell';
-      a.href = LINKS.suggest; a.target = '_blank'; a.rel = 'noopener noreferrer';
-      a.textContent = '\u2192 Tell the developer';
-      el.appendChild(document.createElement('br'));
-      el.appendChild(a);
-      var note = document.createElement('span');
-      note.className = 'nlt-tell-note';
-      note.textContent = ' (opens Google Forms)';
-      el.appendChild(note);
+    if (voiceChoice) {
+      var row = document.createElement('div'); row.className = 'plan-actions'; row.style.marginTop = '8px';
+      ['nlt', 'kjv', 'bsb'].forEach(function (id) {
+        var btn = document.createElement('button');
+        btn.className = 'small-btn gold'; btn.textContent = '▶ ' + BIB[id].name;
+        btn.onclick = function (ev) {
+          ev.stopPropagation();
+          voiceChoice = false; bibSaid = '';
+          flipHold = id;
+          if (BIB[id].api && !apiAllowed) { apiAskPermission(); }
+          repaintVerse();
+          startAudio(true);
+        };
+        row.appendChild(btn);
+      });
+      el.appendChild(row);
     }
   }
   function repaintVerse() {
@@ -317,65 +356,79 @@
   function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
 
   /* ============================================================
-     v1.1.4 (NLT) — the New Living Translation
-     Decisions 192 (revised), 193-204. Build brief of 18 Sep 2026.
+     v1.1.10 — FIVE BIBLES (Decisions 350–357, 391, 392, 413, 416–420)
 
-     Not a feature. A person: a reader who found the KJV hard and
-     stopped reading. Everything here answers to that.
+     The KJV and the BSB live on the phone: no key, no limit, no
+     connection. The NLT, NKJV and AMP come from API.Bible, the
+     American Bible Society's licensed service, under the
+     Outreach's Starter plan: 5,000 calls a MONTH for every reader
+     together, resetting on the 5th.
 
-     THE CHAPTER HABIT is the rule the whole thing rests on: fetch
-     the WHOLE chapter in one request and serve every verse from it.
-     Asked verse by verse, Psalm 119 alone would be 176 requests and
-     the day's allowance would be gone by the afternoon.
+     THE CHAPTER HABIT still holds the whole thing up: one call
+     brings a whole chapter, and every verse is served from it.
+     A chapter fetched is kept on the phone for 30 days (392) —
+     API.Bible's own refresh rule — so going back costs nothing.
+
+     His rule (9 Dec), for every build: "we never steal or take
+     anyone's copyright. We follow their rules, and seek
+     permission where there is need for a deviation."
      ============================================================ */
-  var NLT_KEY   = 'e24c2a7a-2e60-482a-8456-8e5b5eb83d8a';
-  var NLT_URL   = 'https://api.nlt.to/api/passages';
-  /* ⚠️ FOUND IN LIVE USE, 19 Sep 2026: the same server carries Tyndale's SPANISH
-     Bible, the NTV, and their King James too. Asked without naming one, it
-     answered this key in Spanish — the verse came through perfectly and was
-     simply the wrong Bible. Their documentation says version defaults to NLT;
-     for this key it did not. So the version is now always named, and never
-     assumed. Their values: NLT, NLTUK, NTV, KJV. */
-  var NLT_VERS  = 'NLT';
-  var NLT_WAIT  = 12000;   // one request is given this long, then it has failed
-  var NLT_AHEAD = 7;       // Decision 201, his number: verses from the chapter's end
-  var NLT_HOLD  = 4;       // chapters held in MEMORY only — never written to the phone
+  var API_KEY   = '5bf--OYnUj3EYfLv_-yG2';
+  var API_BASE  = 'https://rest.api.bible/v1';
+  var API_ORIGIN = 'https://rest.api.bible/*';
+  var FUMS_URL  = 'https://fums.api.bible/f3';
+  var API_WAIT  = 12000;   // one request is given this long, then it has failed
+  var API_AHEAD = 7;       // Decision 201 / 420 — his number: verses from the chapter's end
+  var KEEP_DAYS = 30;      // Decision 392 — API.Bible's refresh rule
+  var CACHE_MAX = 150;     // chapters kept on the phone at most; the oldest go first
+  var DAY_MS = 86400000;
 
-  /* Tyndale's own spelling of the books. Two differ from DrawNigh's:
-     they say Psalm (proved by his own test) and Song of Songs.
-     NLT_ALT is a second spelling tried ONCE if the first returns nothing —
-     only John and Psalm have ever been proved against the real server, so
-     every numbered book is a guess until it is read on a phone. */
-  var NLT_BOOK = ['Genesis','Exodus','Leviticus','Numbers','Deuteronomy','Joshua','Judges','Ruth',
-    '1 Samuel','2 Samuel','1 Kings','2 Kings','1 Chronicles','2 Chronicles','Ezra','Nehemiah','Esther',
-    'Job','Psalm','Proverbs','Ecclesiastes','Song of Songs','Isaiah','Jeremiah','Lamentations','Ezekiel',
-    'Daniel','Hosea','Joel','Amos','Obadiah','Jonah','Micah','Nahum','Habakkuk','Zephaniah','Haggai',
-    'Zechariah','Malachi','Matthew','Mark','Luke','John','Acts','Romans','1 Corinthians','2 Corinthians',
-    'Galatians','Ephesians','Philippians','Colossians','1 Thessalonians','2 Thessalonians','1 Timothy',
-    '2 Timothy','Titus','Philemon','Hebrews','James','1 Peter','2 Peter','1 John','2 John','3 John',
-    'Jude','Revelation'];
-  var NLT_ALT = { 8:'1Sam', 9:'2Sam', 10:'1Kgs', 11:'2Kgs', 12:'1Chr', 13:'2Chr', 18:'Psalms',
-    21:'Song of Solomon', 45:'1Cor', 46:'2Cor', 51:'1Thes', 52:'2Thes', 53:'1Tim', 54:'2Tim',
-    59:'1Pet', 60:'2Pet', 61:'1Jn', 62:'2Jn', 63:'3Jn' };
+  /* The five, in the order the drop-down shows them (418). `voice` is
+     Decision 391: Tyndale have given written permission for read-aloud of the
+     NLT through API.Bible; HarperCollins (NKJV) and Lockman (AMP) have not. */
+  var BIB = {
+    kjv:  { name: 'KJV',  long: 'King James Version',     local: true, voice: true },
+    bsb:  { name: 'BSB',  long: 'Berean Standard Bible',  local: true, voice: true },
+    nlt:  { name: 'NLT',  long: 'New Living Translation', api: true,   voice: true,
+            match: function (b) { return /^NLT$/i.test(b.abbreviationLocal || b.abbreviation || '') || /new living/i.test(b.name || ''); } },
+    nkjv: { name: 'NKJV', long: 'New King James Version', api: true,   voice: false,
+            match: function (b) { return /^NKJV$/i.test(b.abbreviationLocal || b.abbreviation || '') || /new king james/i.test(b.name || ''); } },
+    amp:  { name: 'AMP',  long: 'Amplified Bible',        api: true,   voice: false,
+            match: function (b) { return /^AMP/i.test(b.abbreviationLocal || b.abbreviation || '') || /amplified/i.test(b.name || ''); } }
+  };
+  var BIB_ORDER = ['kjv', 'bsb', 'nlt', 'nkjv', 'amp'];
+  /* Decision 417 — API.Bible's Citation Reference Sheet, word for word. */
+  var CITE = {
+    nlt:  'Holy Bible, New Living Translation, Copyright © 2014, Tyndale House Publishers. All rights reserved. tyndale.com',
+    nkjv: 'New King James Version®, Copyright © 1982, Thomas Nelson. All rights reserved. http://harpercollins.com',
+    amp:  'Amplified® Bible, Copyright © 2015, The Lockman Foundation. All rights reserved. lockman.org'
+  };
+  var CITE_ABS = 'To learn more about American Bible Society, visit americanbible.org.';
+  /* USFM book codes, the ones API.Bible's chapter addresses are built from. */
+  var USFM = ['GEN','EXO','LEV','NUM','DEU','JOS','JDG','RUT','1SA','2SA','1KI','2KI','1CH','2CH','EZR',
+    'NEH','EST','JOB','PSA','PRO','ECC','SNG','ISA','JER','LAM','EZK','DAN','HOS','JOL','AMO','OBA','JON',
+    'MIC','NAM','HAB','ZEP','HAG','ZEC','MAL','MAT','MRK','LUK','JHN','ACT','ROM','1CO','2CO','GAL','EPH',
+    'PHP','COL','1TH','2TH','1TI','2TI','TIT','PHM','HEB','JAS','1PE','2PE','1JN','2JN','3JN','JUD','REV'];
 
-  /* v1.1.5, Decisions 214 and 218 — THE ADD-ON ASKS FIRST.
-     The website needs nothing: a page can read Tyndale's API as it stands. The
-     add-on declares api.nlt.to and nothing else, and Firefox does NOT grant a
-     permission that arrives in an update — checked at BUILD, as 214 required
-     (MDN: "if an extension update requests new host permissions, these are not
-     shown to the user"). So nobody is held on the old version: the add-on asks
-     the first time the reader chooses the NLT, and until he says yes the KJV
-     is here with a line that says why. The same ask carries Firefox's own
-     data-consent question (technical and interaction data — the chapter asked
-     for), where the browser has it; older Firefox has the reader's own tap
-     after the explanation in Settings, which is the consent. */
-  var NLT_ORIGIN = 'https://api.nlt.to/*';
-  var nltAllowed = !IS_EXT;
+  /* v1.1.5, Decisions 214 and 218, kept — THE ADD-ON ASKS FIRST. Firefox does
+     not grant a host permission that arrives in an update, so the add-on asks
+     the first time a reader chooses the NLT, NKJV or AMP; until he says yes,
+     a Bible from the phone is here and the line says why. The website needs
+     nothing: a page can reach API.Bible as it stands. */
+  var apiAllowed = !IS_EXT;
   var syncAllowed = !IS_EXT;    // v1.1.6 — Firefox has already allowed Drive
   var dcSupported = false;
+  /* 1.1.10 — FOUND AT BUILD: Firefox does not allow "technical and
+     interaction" data to be REQUIRED; it may only ever be optional, and a
+     daily "+1" and API.Bible's fair-use report are exactly that kind of data.
+     So the add-on asks, as Mozilla's rule says: the fair-use report together
+     with the permission to reach API.Bible (as the NLT has since 1.1.5), and
+     the reader count once, with a yes or no. The website counts as designed. */
+  var DC_OPTIONAL = true;
+  var tallyGranted = false;
   function extPermFor(origins) {
     var p = { origins: origins };
-    if (dcSupported) p.data_collection = ['technicalAndInteraction'];
+    if (dcSupported && DC_OPTIONAL) p.data_collection = ['technicalAndInteraction'];
     return p;
   }
   // Resolves true (allowed), false (the reader said no), or null (this
@@ -390,295 +443,922 @@
   function extHas(origins) {
     if (!IS_EXT || !XAPI || !XAPI.permissions) return Promise.resolve(true);
     try {
-      return XAPI.permissions.contains(extPermFor(origins)).then(function (ok) { return !!ok; }, function () { return false; });
+      return XAPI.permissions.contains({ origins: origins }).then(function (ok) { return !!ok; }, function () { return false; });
     } catch (e) { return Promise.resolve(false); }
   }
   function extPermsInit() {
     if (!IS_EXT || !XAPI || !XAPI.permissions) return Promise.resolve();
     return XAPI.permissions.getAll().then(function (all) {
       dcSupported = !!(all && Array.isArray(all.data_collection));
-      return Promise.all([extHas([NLT_ORIGIN]), extHas(['https://www.googleapis.com/*'])]);
-    }).then(function (ok) { nltAllowed = ok[0]; syncAllowed = ok[1]; }, function () {});
+      tallyGranted = !!(dcSupported && all.data_collection.indexOf('technicalAndInteraction') >= 0);
+      return Promise.all([extHas([API_ORIGIN]), extHas(['https://www.googleapis.com/*'])]);
+    }).then(function (ok) {
+      /* F4 — on a real install Firefox grants the API.Bible address at install
+         time, but the fair-use report (FUMS) is "technical and interaction"
+         data, which the reader may switch off. API.Bible's licence needs the
+         report, so the NLT, NKJV and AMP show only while both are allowed. */
+      apiAllowed = ok[0] && (!dcSupported || tallyGranted);
+      syncAllowed = ok[1];
+    }, function () {});
   }
-  /* v1.1.6, Decision 258 — before Firefox raises its own box ("technical and
-     interaction data"), DrawNigh says in a plain line what really happens.
-     Firefox only asks from inside a tap, so the line carries the button that
-     raises Firefox's box: one more tap, and the reader has read why first. */
+  /* v1.1.6, Decision 258, kept — before Firefox raises its own box, DrawNigh
+     says in a plain line what really happens. */
   var DC_OPEN = 'Firefox will now ask you to allow this. It uses a standard phrase. What really happens: ';
   var dcThen = null;
   function dcExplain(kind, then) {
     dcThen = then;
     $('dcText').textContent = DC_OPEN + (kind === 'sync'
       ? 'your copy goes to your own Google Drive, never to us.'
-      : 'the verses come from Tyndale, the NLT\u2019s publisher. DrawNigh collects nothing about you.');
+      : 'the NLT, NKJV and AMP come from API.Bible (American Bible Society), who license them. As their licence requires, API.Bible is told which passages are shown, with a random number that is new each time DrawNigh opens. Nothing about you, ever.');
     $('dcOverlay').classList.add('show');
   }
   // Called from inside a tap, so Firefox will show its question.
-  function nltAskPermission(fromLine) {
-    if (nltAllowed) return Promise.resolve(true);
+  function apiAskPermission(fromLine) {
+    if (apiAllowed) return Promise.resolve(true);
     if (IS_EXT && !fromLine) {
       return new Promise(function (res) {
-        dcExplain('nlt', function (go) {
+        dcExplain('api', function (go) {
           if (!go) { repaintVerse(); res(false); return; }
-          nltAskPermission(true).then(res);
+          apiAskPermission(true).then(res);
         });
       });
     }
-    return extAsk([NLT_ORIGIN]).then(function (ok) {
-      /* null: this Firefox could not show its own question at all. The
-         reader's tap, after the plain explanation in Settings, is then the
-         consent — the request made is exactly the same either way. */
-      nltAllowed = (ok !== false);
-      if (ok) nltTryAgain(); else repaintVerse();
+    return extAsk([API_ORIGIN]).then(function (ok) {
+      apiAllowed = (ok !== false);
+      if (ok && dcSupported) tallyGranted = true;   // asked together (extPermFor)
+      if (ok) bibTryAgain(); else repaintVerse();
       return ok;
     });
   }
 
-  var nltHave = {};     // 'b.c' -> { verseIndex: text }   held in memory only
-  var nltOrder = [];    // which chapters are held, oldest first
-  var nltAsking = {};   // 'b.c' -> promise, so one chapter is never asked for twice
-  var nltBad = {};      // 'b.c' -> true, a chapter that could not be reached
-  var nltWrong = {};    // 'b.c' -> true, a chapter that came back as another Bible
-  var nltName = {};     // book index -> the spelling this server answered to
-  var nltSaid = '';     // a one-off word to the reader about THIS verse
-  var flipHold = null;  // the flip: 'kjv' | 'nlt', lasts until the app is closed
-
-  function nltAt(b, c) { return b + '.' + c; }
-  function nltRefStr(b, c) { return (nltName[b] || NLT_BOOK[b]) + '.' + (c + 1); }
-
-  // Decision 195 — the flip says what is being read NOW; the setting says what
-  // the app opens in. Reopening returns to the setting, because the flip was
-  // never written down.
-  function nltChosen() {
-    if (flipHold) return flipHold === 'nlt';
-    return !!(state && state.settings && state.settings.translation === 'nlt');
+  /* ---------- The BSB, on the phone (352) ----------
+     The add-on carries it inside. The website fetches it quietly in the
+     background after the first open, and its offline copy keeps it. */
+  var BSB = null, BSB_HEADS = {}, bsbLoading = null;
+  /* Two places where DrawNigh's King James numbering has one verse more than
+     the BSB: the words are there, in the verse before. Said plainly. */
+  var BSB_JOINED = { '8.19.42': 1, '10.21.53': 1 };
+  function bsbLoad() {
+    if (BSB) return Promise.resolve(true);
+    if (bsbLoading) return bsbLoading;
+    bsbLoading = Promise.all([
+      fetch('bsb.json').then(function (r) { if (!r.ok) throw new Error('bsb'); return r.json(); }),
+      fetch('bsb-heads.json').then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; })
+    ]).then(function (both) {
+      BSB = both[0]; BSB_HEADS = both[1] || {};
+      repaintVerse();
+      return true;
+    }, function () { bsbLoading = null; return false; });
+    return bsbLoading;
   }
-  function nltOutToday() { return !!(state && state.nlt && state.nlt.out === E.todayStr()); }
-  // Decision 192 — anything that arrives on its own, or jumps at random, stays KJV.
-  function nltBarred() { return mode === 'random'; }
-  /* The translation being READ — the one on top, the one the voice reads. */
-  function nltTop() { return nltChosen() && !nltBarred(); }
-  /* Whether the NLT words are needed at all. Compare asks for both readings
-     whichever way the flip points, so it counts as wanting them. */
-  function nltWanted() { return (nltChosen() || cmpOn) && !nltBarred(); }
-
-  /* The state of the verse on screen. Decision 196's whole point is that
-     these are never confused with one another:
-       kjv     — the King James Version, chosen and shown
-       nlt     — the NLT, chosen and shown
-       loading — chosen, on its way, nothing pretended
-       off     — chosen, could not be reached, KJV shown and SAID so
-       out     — chosen, the day's allowance is gone, KJV shown and said so
-       missing — this verse is not in the NLT at all, KJV shown and said so
-       random  — Random mode, which stays KJV by Decision 192 */
-  function nltState(ref) {
-    if (!nltChosen() && !cmpOn) return 'kjv';
-    if (nltBarred()) return 'random';
-    if (nltOutToday()) return 'out';
-    if (!nltAllowed) return 'perm';                 // v1.1.5 — the add-on has not been allowed yet
-    var at = nltAt(ref[0], ref[1]);
-    var ch = nltHave[at];
-    if (!ch) return nltBad[at] ? (nltWrong[at] ? 'wrong' : 'off') : 'loading';
-    var t = ch[ref[2]];
-    return t ? 'nlt' : 'missing';
+  function bsbText(b, c, v) {
+    try { return (BSB && BSB[b][1][c][v]) || ''; } catch (e) { return ''; }
   }
-  function nltTextFor(ref) {
-    var ch = nltHave[nltAt(ref[0], ref[1])];
-    return (ch && ch[ref[2]]) ? ch[ref[2]] : '';
+  function bsbHead(b, c, v) { return BSB_HEADS[b + '.' + c + '.' + v] || ''; }
+
+  /* ---------- What is being read ---------- */
+  var flipHold = null;  // 195 — the flip: a Bible id, lasts until the app is closed
+  var cmpMode = 0;      // 419 — 0 off · 1 main + reference · 2 every ticked Bible
+  var bibSaid = '';     // a one-off word to the reader about THIS verse
+  function bibMain() {
+    var t = state && state.settings && state.settings.translation;
+    return BIB[t] ? t : 'kjv';
+  }
+  function bibChosen() { return (flipHold && BIB[flipHold]) ? flipHold : bibMain(); }
+  function bibRef() {
+    var r = state && state.settings && state.settings.refBible;
+    r = BIB[r] ? r : 'kjv';
+    if (r === bibChosen()) r = (r === 'kjv') ? 'bsb' : 'kjv';
+    return r;
+  }
+  function bibTicked() {
+    var t = state && state.settings && state.settings.allBibles;
+    if (!Array.isArray(t) || !t.length) t = BIB_ORDER.slice();
+    return BIB_ORDER.filter(function (id) { return t.indexOf(id) >= 0; });
+  }
+  // Decision 192, kept — anything that jumps at random stays on the phone.
+  function bibBarred() { return mode === 'random'; }
+
+  /* ---------- The month's allowance (5,000 calls, resets on the 5th) ---------- */
+  function apiResetDate(now) {
+    var d = new Date(now || Date.now());
+    var y = d.getFullYear(), m = d.getMonth();
+    if (d.getDate() >= 5) { m++; if (m > 11) { m = 0; y++; } }
+    return y + '-' + String(m + 1).padStart(2, '0') + '-05';
+  }
+  function apiOut() {
+    var o = state && state.api && state.api.outUntil;
+    return !!(o && E.todayStr() < o);
+  }
+  var MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  function apiOutUntilText() {
+    var o = (state && state.api && state.api.outUntil) || apiResetDate();
+    var p = o.split('-');
+    return parseInt(p[2], 10) + ' ' + MONTHS[parseInt(p[1], 10) - 1];
   }
 
-  // ---- asking Tyndale ----
-  function nltGet(b, c) {
-    var at = nltAt(b, c);
-    if (nltHave[at]) return Promise.resolve({ ok: true });
-    if (!nltAllowed) return Promise.resolve({ ok: false, why: 'perm' });
-    if (nltAsking[at]) return nltAsking[at];
-    if (nltOutToday()) return Promise.resolve({ ok: false, why: 'out' });
-    var run = nltAskOnce(b, c, false).then(function (r) {
-      delete nltAsking[at];
-      if (r.ok) {
-        delete nltBad[at];
-        nltHave[at] = r.verses;
-        nltRefill(b, c, r.verses);
-        nltOrder.push(at);
-        while (nltOrder.length > NLT_HOLD) {
-          var old = nltOrder.shift();
-          if (old !== at && nltOrder.indexOf(old) < 0) delete nltHave[old];
+  /* ---------- The chapter store on the phone (392) ----------
+     Kept apart from the reading state: it is never synced, never put in a
+     backup code, and never leaves the phone. Each chapter carries the day it
+     was fetched; past 30 days it is fetched fresh. */
+  /* 1.1.10 rebuild — v2: chapters kept by b7q2 were read before the LORD and
+     AMP fixes (F5, F6), so they are let go and fetched fresh. */
+  var CH_KEY = 'drawnigh-chapters-v2', CH_OLD = 'drawnigh-chapters-v1';
+  var chapStore = {}, chapSaveT = null, chapReady = null;
+  function chapLoad() {
+    if (chapReady) return chapReady;
+    chapReady = new Promise(function (res) {
+      try {
+        if (IS_EXT && XAPI && XAPI.storage) {
+          try { XAPI.storage.local.remove(CH_OLD); } catch (e0) {}
+          XAPI.storage.local.get(CH_KEY).then(function (o) { chapStore = (o && o[CH_KEY]) || {}; res(); }, function () { res(); });
+          return;
         }
-      } else {
-        nltBad[at] = true;
-        if (r.why === 'wrong') nltWrong[at] = true;
-        /* Decision 202 — unlike a lost connection this will not clear in a
-           minute, so the app stops asking for the rest of the day rather than
-           adding a failed pause to every chapter. It tries again tomorrow. */
-        if (r.why === 'out' && state) { state.nlt.out = E.todayStr(); save(); }
+        try { localStorage.removeItem(CH_OLD); } catch (e0) {}
+        chapStore = JSON.parse(localStorage.getItem(CH_KEY) || '{}') || {};
+      } catch (e) { chapStore = {}; }
+      res();
+    }).then(function () { chapPrune(); });
+    return chapReady;
+  }
+  function chapPrune() {
+    var now = Date.now(), keys = Object.keys(chapStore), k;
+    for (var i = 0; i < keys.length; i++) {
+      k = keys[i];
+      if (!chapStore[k] || !chapStore[k].at || now - chapStore[k].at > KEEP_DAYS * DAY_MS) delete chapStore[k];
+    }
+    keys = Object.keys(chapStore).sort(function (a, b) { return chapStore[a].at - chapStore[b].at; });
+    while (keys.length > CACHE_MAX) delete chapStore[keys.shift()];
+  }
+  function chapSave() {
+    clearTimeout(chapSaveT);
+    chapSaveT = setTimeout(function () {
+      chapPrune();
+      try {
+        if (IS_EXT && XAPI && XAPI.storage) { var o = {}; o[CH_KEY] = chapStore; XAPI.storage.local.set(o); }
+        else localStorage.setItem(CH_KEY, JSON.stringify(chapStore));
+      } catch (e) {
+        // The website's store is small. Halve what is held and try once more.
+        var ks = Object.keys(chapStore).sort(function (a, b) { return chapStore[a].at - chapStore[b].at; });
+        ks.slice(0, Math.ceil(ks.length / 2)).forEach(function (q) { delete chapStore[q]; });
+        try { localStorage.setItem(CH_KEY, JSON.stringify(chapStore)); } catch (e2) {}
       }
+    }, 400);
+  }
+  function chapKey(id, b, c) { return id + '.' + b + '.' + c; }
+  function chapGetHeld(id, b, c) {
+    var e = chapStore[chapKey(id, b, c)];
+    if (!e) return null;
+    if (Date.now() - e.at > KEEP_DAYS * DAY_MS) { delete chapStore[chapKey(id, b, c)]; return null; }
+    return e;
+  }
+
+  /* ---------- FUMS — API.Bible's fair-use report (413) ----------
+     Compulsory for web apps and add-ons. Each time a licensed passage shows,
+     API.Bible is told which one, with the token that came with it, a random
+     device number and a number for this sitting. No user ID: DrawNigh has
+     no logins. The KJV and the BSB send nothing. Reported once per chapter
+     per sitting — a reader moving verse by verse through one chapter is one
+     passage shown.
+     1.1.10 rebuild (his choice, 12 Dec 2026) — the device number is FRESH
+     EACH TIME DrawNigh opens and is never stored, so no reading history can
+     be linked from one sitting to the next. API.Bible agreed in writing on
+     11 Dec 2026 (Benjamin Pluym, support@api.bible). The number the earlier
+     builds kept on the phone is deleted. */
+  var FUMS_DEV_KEY = 'drawnigh-fums-device';
+  try { localStorage.removeItem(FUMS_DEV_KEY); } catch (e) {}
+  var fumsDev = Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
+  var fumsSess = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+  var fumsSent = {};
+  function fumsDevice() { return fumsDev; }
+  function fumsReport(id, b, c) {
+    var e = chapStore[chapKey(id, b, c)];
+    if (!e || !e.f) return;
+    var once = chapKey(id, b, c) + '|' + e.f;
+    if (fumsSent[once]) return;
+    fumsSent[once] = true;
+    var url = FUMS_URL + '?t=' + encodeURIComponent(e.f) + '&dId=' + encodeURIComponent(fumsDevice()) +
+              '&sId=' + encodeURIComponent(fumsSess);
+    try { fetch(url, { mode: 'no-cors', credentials: 'omit', cache: 'no-store', keepalive: true }).catch(function () {}); } catch (err) {}
+  }
+
+  /* ---------- Asking API.Bible ---------- */
+  var apiIds = null;       // { nlt: '…', nkjv: '…', amp: '…' } — which Bible is which on their shelf
+  var apiIdsAsking = null;
+  var apiAsking = {};      // chapter key -> promise, so one chapter is never asked for twice
+  var apiBad = {};         // chapter key -> 'off' | 'none'
+  function apiHeaders() { return { 'api-key': API_KEY, 'accept': 'application/json' }; }
+  function apiFetch(url) {
+    var stop = null, timer = null;
+    try { if (typeof AbortController !== 'undefined') stop = new AbortController(); } catch (e) {}
+    timer = setTimeout(function () { if (stop) { try { stop.abort(); } catch (e) {} } }, API_WAIT);
+    var opts = { headers: apiHeaders(), credentials: 'omit' };
+    if (stop) opts.signal = stop.signal;
+    return fetch(url, opts).then(function (res) {
+      clearTimeout(timer);
+      return res.json().then(function (j) { return { code: res.status, ok: res.ok, json: j }; },
+                             function () { return { code: res.status, ok: res.ok, json: null }; });
+    }, function () { clearTimeout(timer); return { code: 0, ok: false, json: null }; });
+  }
+  function apiMarkOut() {
+    if (!state) return;
+    state.api = state.api || {};
+    state.api.outUntil = apiResetDate();
+    save();
+  }
+  /* Their shelf is asked once, and the answer kept: which of the Bibles
+     licensed to this key is the NLT, which the NKJV, which the AMP. The
+     addresses are never guessed. */
+  function apiShelf() {
+    if (apiIds) return Promise.resolve(apiIds);
+    try {
+      var kept = JSON.parse(localStorage.getItem('drawnigh-api-shelf') || 'null');
+      if (kept && kept.nlt && kept.nkjv && kept.amp) { apiIds = kept; return Promise.resolve(apiIds); }
+    } catch (e) {}
+    if (apiIdsAsking) return apiIdsAsking;
+    apiIdsAsking = apiFetch(API_BASE + '/bibles').then(function (r) {
+      apiIdsAsking = null;
+      if (r.code === 429) { apiMarkOut(); return null; }
+      if (!r.ok || !r.json || !Array.isArray(r.json.data)) return null;
+      var ids = {};
+      ['nlt', 'nkjv', 'amp'].forEach(function (k) {
+        var hit = r.json.data.filter(function (bb) { return /^en/i.test((bb.language && bb.language.id) || 'eng') && BIB[k].match(bb); });
+        if (hit.length) ids[k] = hit[0].id;
+      });
+      apiIds = ids;
+      try { localStorage.setItem('drawnigh-api-shelf', JSON.stringify(ids)); } catch (e) {}
+      return ids;
+    });
+    return apiIdsAsking;
+  }
+  /* The chapter comes as JSON: blocks of text, each word-run marked with the
+     verse it belongs to. Notes and section titles are not asked for. The
+     words themselves are never changed — only the runs of one verse are put
+     side by side.
+     1.1.10 rebuild — FOUND IN TESTING:
+     · F6 / Decision 426 — the Bibles mark the divine name (USFM "nd"; small
+       capitals "sc"), and DrawNigh dropped the mark, so the NLT and NKJV
+       showed "Lord" where the Bible prints LORD, and the AMP's "L" + small
+       capitals "ord" came apart as "L ord". The marked words are now shown
+       in capitals, as printed, and a word split across marks is joined.
+     · F5 / Decision 425 — the AMP's "see also" pointers, e.g.
+       [1 Kin 14:11; 16:4], are left out. The AMP's own added words in
+       brackets, e.g. [domestic], are part of the text and stay. */
+  var API_SKIP_STYLE = { x: 1, xo: 1, xt: 1, xk: 1, xq: 1, rq: 1, f: 1, fr: 1, ft: 1, fq: 1 };
+  var API_CAPS_STYLE = { nd: 1, sc: 1 };
+  function apiWalk(node, out, ctx) {
+    if (!node) return;
+    if (Array.isArray(node)) { for (var i = 0; i < node.length; i++) apiWalk(node[i], out, ctx); return; }
+    if (node.name === 'note') return;
+    var st = node.attrs && node.attrs.style;
+    if (node.type === 'tag' && st && API_SKIP_STYLE[st]) return;
+    if (node.name === 'para') ctx.para++;
+    if (node.type === 'text') {
+      var vid = node.attrs && node.attrs.verseId;
+      var m = vid ? /\.(\d+)(?:-[A-Z0-9]+\.\d+\.\d+)?$/.exec(vid) : null;
+      var vi = m ? parseInt(m[1], 10) - 1 : ctx.vi;
+      if (m) ctx.vi = vi;
+      if (vi == null || vi < 0) return;
+      var t = String(node.text || '');
+      if (ctx.caps) t = t.toUpperCase();
+      var prev = out[vi];
+      if (prev == null) { out[vi] = t; }
+      else {
+        // Joined with nothing when the run carries on inside one paragraph and
+        // neither side has a space (a word split across marks); with a space
+        // when a new paragraph or poetry line begins.
+        var glue = (ctx.lastPara !== ctx.para) ? ' ' : (/\s$/.test(prev) || /^\s/.test(t) ? '' : (ctx.lastMark || ctx.caps ? '' : ' '));
+        out[vi] = prev + glue + t;
+      }
+      ctx.lastPara = ctx.para; ctx.lastMark = ctx.caps;
+      return;
+    }
+    if (node.items) {
+      var was = ctx.caps;
+      if (st && API_CAPS_STYLE[st]) ctx.caps = true;
+      apiWalk(node.items, out, ctx);
+      ctx.caps = was;
+    }
+  }
+  // F5 / 425 — a bracket holding only Bible references, e.g. [1 Kin 14:11; 16:4].
+  var XREF_ONE = /^(?:(?:[1-3]\s?)?[A-Z][A-Za-z]*\.?(?:\s(?:of\s)?[A-Z][a-z]*\.?)*\s)?\d+(?::\d+(?:[-–]\d+)?(?:,\s?\d+(?:[-–]\d+)?)*)?(?:[-–]\d+(?::\d+)?)?\.?$/;
+  function isXref(inner) {
+    var s = inner.replace(/^(?:see(?:\s+also)?|cf\.?)\s+/i, '').trim();
+    if (!/\d/.test(s)) return false;
+    var parts = s.split(/\s*;\s*/);
+    for (var i = 0; i < parts.length; i++) if (!XREF_ONE.test(parts[i].trim())) return false;
+    return /:/.test(s) || /[A-Za-z]/.test(s);
+  }
+  function dropXrefs(t) {
+    return t.replace(/\s*\[([^\[\]]*)\]/g, function (all, inner) { return isXref(inner) ? '' : all; });
+  }
+  function apiRead(json, id) {
+    var raw = {}, out = {}, n = 0;
+    try { apiWalk(json && json.data && json.data.content, raw, { para: 0, lastPara: -1, vi: null, caps: false, lastMark: false }); }
+    catch (e) { return { verses: out, n: 0 }; }
+    for (var k in raw) {
+      var t = raw[k];
+      if (id === 'amp') t = dropXrefs(t);
+      t = t.replace(/\s+/g, ' ').replace(/\s+([,.;:!?’”])/g, '$1').trim();
+      if (t) { out[k] = t; n++; }
+    }
+    return { verses: out, n: n };
+  }
+  function apiGet(id, b, c) {
+    var key = chapKey(id, b, c);
+    if (chapGetHeld(id, b, c)) return Promise.resolve({ ok: true });
+    if (!apiAllowed) return Promise.resolve({ ok: false, why: 'perm' });
+    if (apiOut()) return Promise.resolve({ ok: false, why: 'out' });
+    if (apiAsking[key]) return apiAsking[key];
+    var run = apiShelf().then(function (ids) {
+      if (apiOut()) return { ok: false, why: 'out' };
+      if (!ids || !ids[id]) return { ok: false, why: 'off' };
+      var url = API_BASE + '/bibles/' + ids[id] + '/chapters/' + USFM[b] + '.' + (c + 1) +
+        '?content-type=json&include-notes=false&include-titles=false&include-chapter-numbers=false' +
+        '&include-verse-numbers=false&include-verse-spans=false&fums-version=3';
+      return apiFetch(url).then(function (r) {
+        if (r.code === 429) { apiMarkOut(); return { ok: false, why: 'out' }; }
+        if (r.code === 400 || r.code === 404) {
+          // The shelf may have moved; it is asked again next time.
+          try { localStorage.removeItem('drawnigh-api-shelf'); } catch (e) {}
+          apiIds = null;
+          return { ok: false, why: 'off' };
+        }
+        if (!r.ok || !r.json) return { ok: false, why: 'off' };
+        var got = apiRead(r.json, id);
+        if (!got.n) return { ok: false, why: 'off' };
+        chapStore[key] = { at: Date.now(), v: got.verses,
+                           f: (r.json.meta && r.json.meta.fumsToken) || '' };
+        chapSave();
+        return { ok: true };
+      });
+    }).then(function (r) {
+      delete apiAsking[key];
+      if (r.ok) { delete apiBad[key]; keptRefill(id, b, c); }
+      else if (r.why === 'off') apiBad[key] = 'off';
       return r;
     });
-    nltAsking[at] = run;
+    apiAsking[key] = run;
     return run;
   }
 
-  /* v1.1.5, Decision 227 — a mark that came across in a square carries no
-     words. They come back the first time its chapter arrives from Tyndale;
-     until then the King James is shown, unlabelled as anything else. */
-  function nltRefill(b, c, verses) {
-    var kept = state && state.nlt && state.nlt.kept, changed = false;
-    if (!kept) return;
-    for (var key in kept) {
-      var p = key.split('.');
-      if (+p[0] !== b || +p[1] !== c || (kept[key] && kept[key].t)) continue;
-      var t = verses[+p[2]];
-      if (t) { kept[key] = { t: String(t), v: 'NLT' }; changed = true; }
+  /* The state of one Bible at one verse:
+       ok      — its words are here
+       loading — on their way, nothing pretended
+       missing — this verse is not in that Bible
+       joined  — in this Bible the words are part of the verse before
+       off     — could not be reached
+       out     — the month's allowance is used up
+       perm    — the add-on has not been allowed to ask yet
+       random  — Random mode, which stays with the Bibles on the phone */
+  function bibState(id, ref) {
+    var b = ref[0], c = ref[1], v = ref[2];
+    if (id === 'kjv') return 'ok';
+    if (id === 'bsb') {
+      if (!BSB) { bsbLoad(); return 'loading'; }
+      if (bsbText(b, c, v)) return 'ok';
+      return BSB_JOINED[b + '.' + c + '.' + v] ? 'joined' : 'missing';
     }
-    if (changed) save();
+    if (bibBarred()) return 'random';
+    if (!apiAllowed) return 'perm';     // F4 — a kept chapter is not shown without the fair-use report
+    var held = chapGetHeld(id, b, c);
+    if (held) return held.v[v] ? 'ok' : 'missing';
+    if (apiOut()) return 'out';
+    return apiBad[chapKey(id, b, c)] ? 'off' : 'loading';
   }
-  function nltAskOnce(b, c, second) {
-    var url = NLT_URL + '?ref=' + encodeURIComponent(nltRefStr(b, c)) +
-              '&version=' + NLT_VERS + '&key=' + NLT_KEY;
-    var stop = null, timer = null;
-    try { if (typeof AbortController !== 'undefined') stop = new AbortController(); } catch (e) {}
-    timer = setTimeout(function () { if (stop) { try { stop.abort(); } catch (e) {} } }, NLT_WAIT);
-    /* No headers of any kind. A plain GET is what a browser will send across to
-       another site without asking it twice, and asking twice is a second trip. */
-    return fetch(url, stop ? { signal: stop.signal } : {}).then(function (res) {
-      return res.text().then(function (html) { return { code: res.status, ok: res.ok, html: html }; },
-                             function () { return { code: res.status, ok: res.ok, html: '' }; });
-    }).then(function (r) {
-      clearTimeout(timer);
-      var spent = /limit|exceed|quota|too many/i.test(r.html || '');
-      if (r.code === 429 || (!r.ok && spent)) return { ok: false, why: 'out' };
-      if (!r.ok) return { ok: false, why: 'off' };
-      var came = nltVersionOf(r.html);
-      if (came && came !== 'NLT' && came !== 'NLTUK') return { ok: false, why: 'wrong' };
-      var verses = nltRead(r.html), n = 0, q;
-      for (q in verses) n++;
-      if (!n) {
-        if (spent) return { ok: false, why: 'out' };
-        // The book may simply be spelled another way here. One second try, then stop.
-        if (!second && NLT_ALT[b]) { nltName[b] = NLT_ALT[b]; return nltAskOnce(b, c, true); }
-        if (second) delete nltName[b];
-        return { ok: false, why: 'off' };
-      }
-      return { ok: true, verses: verses };
-    }).catch(function () {
-      clearTimeout(timer);
-      return { ok: false, why: 'off' };
-    });
+  function bibText(id, ref) {
+    var b = ref[0], c = ref[1], v = ref[2];
+    if (id === 'kjv') return verseText(b, c, v);
+    if (id === 'bsb') return bsbText(b, c, v);
+    var held = chapGetHeld(id, b, c);
+    return (held && held.v[v]) || '';
   }
-
-  /* Tyndale send a page, not a list. Each verse arrives inside its own
-     <verse_export vn="16"> tag, with the verse number, the footnotes, the
-     section headings and the chapter title mixed in around it. Those are
-     theirs, not the verse, and they are lifted out — the words themselves are
-     never touched, which is Tyndale's own condition.
-
-     ⚠️ FOUND IN TESTING, and the reason this does not simply walk the page:
-     their paragraphs are NOT closed before the verse ends. Fed to a browser,
-     </verse_export> is then thrown away as a stray tag and one verse swallows
-     the next — Genesis 1:1 came back with 1:2 stuck on the end of it. So the
-     page is CUT INTO VERSES on the text first, at each <verse_export …>, and
-     only then is each piece read. Their own sample has the same unclosed
-     paragraphs, so this is how their pages really arrive. */
-  /* Every page Tyndale send declares which Bible it is — in the wrapper's class
-     ("NLT NLT BibleText section") and again in the heading ("John 3:16, NLT").
-     So the answer is checked, not trusted. Decision 196's rule is that the app
-     must never name one translation while showing another's words, and Spanish
-     verses under an NLT label would be exactly that.
-     An undeclared version is ACCEPTED: if their markup changes one day, the
-     reader should lose nothing. Only a positive wrong answer is refused. */
-  function nltVersionOf(html) {
-    var m = /id="bibletext"[^>]*class="([^"]*)"/i.exec(html);
-    if (!m) m = /class="([^"]*BibleText[^"]*)"/i.exec(html);
-    var hit = m ? m[1].toUpperCase() : '';
-    if (!hit) {
-      var h = /bk_ch_vs_header[^>]*>([^<]*)</i.exec(html);
-      hit = h ? h[1].toUpperCase() : '';
-    }
-    if (!hit) return '';
-    if (hit.indexOf('NTV') >= 0)   return 'NTV';
-    if (hit.indexOf('NLTUK') >= 0) return 'NLTUK';   // the NLT in UK English
-    if (hit.indexOf('NLT') >= 0)   return 'NLT';
-    if (hit.indexOf('KJV') >= 0)   return 'KJV';
+  /* Decision 416 — when a chosen Bible cannot be shown, the BSB stands in,
+     named in the normal style with a small ⓘ that gives the reason. The KJV
+     stands in only if the BSB itself is not on the phone yet. */
+  function bibResolve(id, ref) {
+    var st = bibState(id, ref);
+    if (st === 'ok') return { id: id, text: bibText(id, ref), st: 'ok' };
+    if (st === 'loading' && id !== 'bsb') return { id: id, text: '', st: 'loading' };
+    var standIn = (id !== 'bsb' && BSB && bsbText(ref[0], ref[1], ref[2])) ? 'bsb' : 'kjv';
+    return { id: standIn, text: bibText(standIn, ref), st: 'ok', wanted: id, why: st };
+  }
+  function bibWhy(r) {
+    var n = BIB[r.wanted] ? BIB[r.wanted].name : '';
+    var is = BIB[r.id].name;
+    if (r.why === 'off')     return 'The ' + n + ' needs a connection, so you’re reading the ' + is + '.';
+    if (r.why === 'out')     return 'The ' + n + '’s monthly limit is reached until ' + apiOutUntilText() + ', so you’re reading the ' + is + '.';
+    if (r.why === 'perm')    return 'Firefox needs your permission for DrawNigh to use API.Bible, so you’re reading the ' + is + '.';
+    if (r.why === 'random')  return 'Random verses stay with the Bibles on this phone, so you’re reading the ' + is + '.';
+    if (r.why === 'missing') return 'This verse is not in the ' + n + ', so you’re reading the ' + is + '.';
+    if (r.why === 'joined')  return 'In the ' + n + ' these words are part of the verse before, so you’re reading the ' + is + '.';
+    if (r.why === 'loading') return 'The ' + n + ' is still on its way, so you’re reading the ' + is + '.';
     return '';
   }
 
-  function nltRead(html) {
-    var out = {};
-    if (!html) return out;
-    var open = /<verse_export\b([^>]*)>/gi, marks = [], m;
-    while ((m = open.exec(html))) marks.push({ at: m.index, end: open.lastIndex, attrs: m[1] });
-    for (var i = 0; i < marks.length; i++) {
-      var stop = (i + 1 < marks.length) ? marks[i + 1].at : html.length;
-      var piece = html.slice(marks[i].end, stop);
-      var vn = 0;
-      var a = /\bvn\s*=\s*"([^"]*)"/i.exec(marks[i].attrs);
-      if (a) vn = parseInt(a[1], 10);
-      if (!vn) {
-        var o = /\borig\s*=\s*"([^"]*)"/i.exec(marks[i].attrs);
-        if (o) { var bits = o[1].split('_'); vn = parseInt(bits[bits.length - 1], 10); }
-      }
-      if (!vn) continue;
-      var t = nltClean(piece);
-      if (t) out[vn - 1] = t;
-    }
-    return out;
-  }
-  function nltClean(piece) {
-    var box = null;
-    try {
-      var doc = new DOMParser().parseFromString('<div id="dn-v">' + piece + '</div>', 'text/html');
-      box = doc.getElementById('dn-v');
-    } catch (e) { box = null; }
-    if (!box) return '';
-    var junk = box.querySelectorAll(
-      '.vn, .tn, .a-tn, .chapter-number, .subhead, .psa-title, .psa-title-hd, .psa-book, ' +
-      '.psa-hebrew, .sos-speaker, .text-critical, h1, h2, h3, h4');
-    for (var i = 0; i < junk.length; i++) if (junk[i].parentNode) junk[i].parentNode.removeChild(junk[i]);
-    /* Poetry arrives as separate lines. They are joined with a space, never
-       run together: "The Word was with God," + "and the Word was God." */
-    var blocks = box.querySelectorAll('p, div, li, td');
-    for (var j = 0; j < blocks.length; j++) {
-      if (blocks[j].previousSibling || blocks[j].parentNode !== box) {
-        blocks[j].insertAdjacentText('afterbegin', ' ');
-      }
-    }
-    var t = box.textContent || '';
-    return t.replace(/\s+/g, ' ').replace(/\s+([,.;:!?])/g, '$1').trim();
-  }
-
-  /* Decision 201 — one chapter ahead, always. His ruling: "I don't mind the
-     wasted fetch if it can take away that problem." A delay at every new
-     chapter is felt every time; a wasted fetch is felt by nobody.
-     The next chapter is whatever the READING goes to next — so a plan that
-     jumps to another book fetches the book it is actually going to. */
-  function nltAhead(ref) {
-    var b = ref[0], c = ref[1], v = ref[2];
-    var last = E.COUNTS[b][1][c] - 1;
-    if (last - v > NLT_AHEAD) return;
-    var next = stepFrom([b, c, last], 1);
-    if (!next && mode === 'book') next = E.bookNextRef(b, c, last);
-    if (!next) return;
-    if (next[0] === b && next[1] === c) return;
-    if (nltHave[nltAt(next[0], next[1])] || nltBad[nltAt(next[0], next[1])]) return;
-    nltGet(next[0], next[1]);
-  }
-
-  // Ask for what is on screen, and paint again when it lands — but only if the
-  // reader is still standing on that same chapter.
-  function nltEnsure(ref) {
-    var at = nltAt(ref[0], ref[1]);
-    if (nltHave[at] || nltBad[at]) return;
-    nltGet(ref[0], ref[1]).then(function () {
+  /* Ask for what is on screen, and paint again when it lands — but only if the
+     reader is still standing on that same chapter. */
+  function bibEnsure(id, ref) {
+    if (!BIB[id] || !BIB[id].api) { if (id === 'bsb') bsbLoad(); return; }
+    if (bibBarred() || apiOut() || !apiAllowed) return;
+    var b = ref[0], c = ref[1];
+    if (chapGetHeld(id, b, c) || apiBad[chapKey(id, b, c)]) return;
+    apiGet(id, b, c).then(function () {
       var now = shownRef();
-      if (now && nltAt(now[0], now[1]) === at) repaintVerse();
+      if (now && now[0] === b && now[1] === c) repaintVerse();
     });
   }
-  // Decision 196.4 — when the connection returns, the NLT loads and replaces it.
-  function nltTryAgain() {
-    nltBad = {}; nltWrong = {};
+  /* Decision 201 / 420 — one chapter ahead, always, from 7 verses before the
+     end. The next chapter is whatever the READING goes to next. */
+  function bibAhead(id, ref) {
+    if (!BIB[id] || !BIB[id].api || bibBarred() || apiOut() || !apiAllowed) return;
+    var b = ref[0], c = ref[1], v = ref[2];
+    var last = E.COUNTS[b][1][c] - 1;
+    if (last - v > API_AHEAD) return;
+    var next = stepFrom([b, c, last], 1);
+    if (!next && mode === 'book') next = E.bookNextRef(b, c, last);
+    if (!next || (next[0] === b && next[1] === c)) return;
+    if (chapGetHeld(id, next[0], next[1]) || apiBad[chapKey(id, next[0], next[1])]) return;
+    apiGet(id, next[0], next[1]);
+  }
+  function bibWanted() {
+    var want = [bibChosen()];
+    if (cmpMode === 1) want.push(bibRef());
+    if (cmpMode === 2) bibTicked().forEach(function (id) { if (want.indexOf(id) < 0) want.push(id); });
+    return want;
+  }
+  // Decision 196.4 — when the connection returns, the chosen Bible loads and replaces the stand-in.
+  function bibTryAgain() {
+    apiBad = {};
     var r = shownRef();
-    if (r && nltWanted() && !nltOutToday()) { nltEnsure(r); repaintVerse(); }
+    if (r) { bibWanted().forEach(function (id) { bibEnsure(id, r); }); repaintVerse(); }
+  }
+
+  /* ---------- Saved verses keep their words for 30 days (355, 392) ----------
+     A ♥ or ⚡ on a licensed verse keeps its words with the mark, dated. After
+     30 days only the reference is kept; opening the verse fetches it fresh. */
+  function keepWords(r) {
+    var top = shownTop;
+    if (!top || top.wanted || !BIB[top.id] || !BIB[top.id].api || !top.text) return;
+    E.nltKeep(state, r[0], r[1], r[2], top.text, BIB[top.id].name, Date.now());
+  }
+  function dropWords(r) {
+    if (E.isFavorite(state, r[0], r[1], r[2]) || E.isGem(state, r[0], r[1], r[2])) return;
+    E.nltDrop(state, r[0], r[1], r[2]);
+  }
+  /* When a marked verse's chapter arrives, its words are refreshed — the
+     30 days start again from today. */
+  function keptRefill(id, b, c) {
+    var kept = state && state.nlt && state.nlt.kept, changed = false;
+    if (!kept) return;
+    var held = chapGetHeld(id, b, c);
+    if (!held) return;
+    for (var key in kept) {
+      var p = key.split('.');
+      if (+p[0] !== b || +p[1] !== c) continue;
+      var e = kept[key] || {};
+      if ((e.v || 'NLT') !== BIB[id].name) continue;
+      var t = held.v[+p[2]];
+      if (t) { kept[key] = { t: String(t), v: BIB[id].name, at: Date.now() }; changed = true; }
+    }
+    if (changed) save();
+  }
+
+
+  /* ============================================================
+     v1.1.10 — the reading screen
+     ============================================================ */
+
+  /* ---------- Share a verse (395, 396) ----------
+     In this order: the verse with its reference and Bible; the copyright line
+     for the NLT, NKJV or AMP (the KJV and BSB are free of copyright); and where
+     it came from. His name never appears. API.Bible requires every copyright
+     cited wherever their text appears (356) — breaking it risks the key for
+     every reader, so the line always travels. */
+  var SHARE_FROM = 'Shared from DrawNigh · Counsel of God International Outreach · drawnigh.counselofgod.org';
+  function shareText(ref) {
+    var top = shownTop || bibResolve(bibChosen(), ref);
+    if (top.st === 'loading') return '';
+    var words = bodyWords(top.text);
+    // F8 / Decision 429 — no added quote marks when the verse already opens
+    // with one (the NLT often does): ““Give… was two.
+    var quoted = /^[“"‘'«]/.test(words) ? words : '“' + words + '”';
+    var lines = [quoted, '— ' + E.refLabel(ref[0], ref[1], ref[2]) + ' (' + BIB[top.id].name + ')'];
+    if (CITE[top.id]) { lines.push(''); lines.push(CITE[top.id] + ' ' + CITE_ABS); }
+    lines.push(''); lines.push(SHARE_FROM);
+    return lines.join('\n');
+  }
+  function shareVerse() {
+    var r = shownRef();
+    if (!r) return;
+    var text = shareText(r);
+    if (!text) return;
+    var done = function () { toastVerse('The verse is copied, ready to paste.', 'Shared'); };
+    if (navigator.share) {
+      navigator.share({ text: text }).catch(function (e) {
+        if (e && e.name === 'AbortError') return;          // he closed the share sheet
+        copyText(text).then(done, function () {});
+      });
+      return;
+    }
+    copyText(text).then(done, function () { toastVerse(text, 'Copy this'); });
+  }
+  function copyText(t) {
+    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(t);
+    return new Promise(function (res, rej) {
+      try {
+        var ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        var ok = document.execCommand('copy'); document.body.removeChild(ta);
+        if (ok) res(); else rej();
+      } catch (e) { rej(e); }
+    });
+  }
+
+  /* ---------- Text size (408) ----------
+     Five steps; the middle one is today's size. */
+  var TEXT_STEPS = [0.85, 0.93, 1, 1.12, 1.25];
+  var TEXT_NAMES = ['Smallest', 'Small', 'Normal', 'Large', 'Largest'];
+  function textStep() {
+    var n = state && state.settings ? (state.settings.textSize || 0) : 0;
+    return Math.max(-2, Math.min(2, n));
+  }
+  function textSizeLabel() { return TEXT_NAMES[textStep() + 2]; }
+  function applyTextSize() {
+    document.documentElement.style.setProperty('--verse-scale', String(TEXT_STEPS[textStep() + 2]));
+    if ($('setTextSize')) $('setTextSize').textContent = textSizeLabel();
+  }
+  function textSizeBy(d) {
+    state.settings.textSize = Math.max(-2, Math.min(2, textStep() + d));
+    save(); applyTextSize();
+  }
+
+  /* ---------- Plan mode holds Next until the countdown ends (386) ----------
+     The read countdown (about a second for every four words, never under 2
+     nor over 8 — Decision 359) now holds Next in Plan mode, as on the pop-up
+     card. Book and Random move freely and do not count toward the plan.
+     ‹ look back is free. Read-aloud moves on by itself. */
+  function planHoldLeft(now) {
+    if (mode !== 'plan' || view || !current || current.counted || !current.at || !current.planId) return 0;
+    if (audioOn) return 0;
+    return Math.max(0, tReadMs(current.ref) - ((now || Date.now()) - current.at));
+  }
+  var HOLD_LINE = 'Wait for the countdown, or use Book to move freely.';
+  function tryNext() {
+    if (planHoldLeft() > 0) {
+      bibSaid = HOLD_LINE; paintNltLine(shownTop);
+      return;
+    }
+    if (bibSaid === HOLD_LINE) bibSaid = '';
+    serveNext();
+  }
+
+  /* ---------- The whole chapter (397–399, 423) ----------
+     The current verse sits in a lit block in the middle, a thin gold line
+     filling across it as its countdown runs. Decision 423 (1.1.10 rebuild,
+     changes 398): it does NOT move on by itself. The lit verse moves only by
+     Next or a tap; read-aloud is the only way it moves alone. His reasons:
+     readers may want to move it themselves; on a phone a tap meant to scroll
+     paused it by accident; and the light running ahead gave ticks and stones
+     for verses not truly read. With read-aloud on, the block follows the voice.
+     Verses count only in order from the reader's place; a verse already read
+     shows ✓ and earns nothing again. BSB section headings show here, and only
+     here (378). */
+  var chapOpen = false, chapPaused = false, chapTimer = null, chapStartAt = 0, chapRef = null;
+  function chapCanCount() {
+    var cur = current;
+    return !!(cur && !cur.counted && !view && shownRef() && cur.ref === shownRef());
+  }
+  function openChapter() {
+    var r = shownRef();
+    if (!r) return;
+    chapOpen = true; chapPaused = false;
+    $('chapOverlay').classList.add('show');
+    chapPaint();
+  }
+  function closeChapter() {
+    chapOpen = false;
+    clearTimeout(chapTimer); chapTimer = null;
+    $('chapOverlay').classList.remove('show');
+  }
+  function chapPaint() {
+    if (!chapOpen) return;
+    var r = shownRef();
+    if (!r) { closeChapter(); return; }
+    var b = r[0], c = r[1];
+    var chosen = bibChosen();
+    $('chapTitle').textContent = E.BOOKS[b] + ' ' + (c + 1) + ' · ' + BIB[(shownTop && shownTop.id) || chosen].name;
+    var box = $('chapScroll');
+    var key = b + '.' + c + '.' + chosen;
+    if (box.dataset.key !== key || box.dataset.top !== String(shownTop && shownTop.id)) {
+      while (box.firstChild) box.removeChild(box.firstChild);
+      box.dataset.key = key; box.dataset.top = String(shownTop && shownTop.id);
+      var n = E.COUNTS[b][1][c];
+      for (var v = 0; v < n; v++) {
+        var ref = [b, c, v];
+        var head = bsbHead(b, c, v);
+        if (head) {
+          var h = document.createElement('div'); h.className = 'chap-head-line'; h.textContent = head;
+          box.appendChild(h);
+        }
+        var res = bibResolve(chosen, ref);
+        var row = document.createElement('div');
+        row.className = 'chap-v';
+        row.dataset.v = String(v);
+        var num = document.createElement('span'); num.className = 'chap-n'; num.textContent = String(v + 1);
+        var txt = document.createElement('span'); txt.className = 'chap-t';
+        txt.textContent = res.st === 'loading' ? '…' : bodyWords(res.text);
+        var tick = document.createElement('span'); tick.className = 'chap-tick';
+        var bar = document.createElement('span'); bar.className = 'chap-bar';
+        row.appendChild(num); row.appendChild(txt); row.appendChild(tick); row.appendChild(bar);
+        (function (vv) {
+          row.onclick = function (e) {
+            e.stopPropagation();
+            var here = shownRef();
+            if (here && here[2] === vv) return;   // 423 — no tap-to-pause: nothing moves by itself
+            chapGo(vv);
+          };
+        })(v);
+        box.appendChild(row);
+      }
+    }
+    var gi0 = E.refToIndex(b, c, 0);
+    var read = null;
+    try { read = state.globalRead ? E.bitsFromB64(state.globalRead, E.TOTAL_VERSES) : null; } catch (e) { read = null; }
+    box.querySelectorAll('.chap-v').forEach(function (row) {
+      var v = +row.dataset.v;
+      var lit = v === r[2];
+      row.classList.toggle('lit', lit);
+      row.classList.toggle('done', !!(read && E.bitGet(read, gi0 + v)));
+    });
+    var litRow = box.querySelector('.chap-v.lit');
+    if (litRow) {
+      var want = litRow.offsetTop - box.clientHeight / 2 + litRow.offsetHeight / 2;
+      try { box.scrollTo({ top: want, behavior: 'smooth' }); } catch (e) { box.scrollTop = want; }
+    }
+    if ($('chapLine').textContent !== HOLD_LINE || planHoldLeft() <= 0) $('chapLine').textContent = '';
+    chapRun();
+  }
+  // The countdown for the lit verse. Read-aloud carries it by itself.
+  function chapRun() {
+    clearTimeout(chapTimer); chapTimer = null;
+    if (!chapOpen || audioOn || mode === 'random') { chapBar(0, false); return; }
+    var r = shownRef();
+    if (!r) return;
+    if (!chapCanCount()) { chapBar(1, false); return; }     // already counted, or a look back
+    var need = tReadMs(r), spent = Date.now() - current.at;
+    var left = Math.max(0, need - spent);
+    chapBar(Math.min(1, spent / need), true, left);
+    /* Decision 423 (changes 398) — the lit verse moves only by Next or a tap.
+       When the countdown is full the line says so and waits; read-aloud is
+       the only thing that moves it by itself. The counting rules stand. */
+    if (left <= 0) {
+      if ($('chapLine').textContent === HOLD_LINE) $('chapLine').textContent = '';
+      return;
+    }
+    chapTimer = setTimeout(chapRun, Math.min(250, left));
+  }
+  function chapBar(frac, running, left) {
+    var lit = $('chapScroll').querySelector('.chap-v.lit .chap-bar');
+    if (!lit) return;
+    lit.style.transition = 'none';
+    lit.style.width = (frac * 100) + '%';
+    if (running && left > 0) {
+      // eslint-disable-next-line no-unused-expressions
+      lit.offsetWidth;
+      lit.style.transition = 'width ' + left + 'ms linear';
+      lit.style.width = '100%';
+    }
+  }
+  /* A tap on another verse. Back is free and counts nothing. Ahead: in Plan
+     mode it holds and says 386's line; in Read (Book) mode it moves, but a
+     verse counts only if it sat in the block for its full countdown. */
+  function chapGo(v) {
+    var r = shownRef();
+    if (!r) return;
+    if (v < r[2]) {
+      view = { ref: [r[0], r[1], v], planId: current ? current.planId : null };
+      showVerse(view.ref, footFor(view));
+      return;
+    }
+    // 423 — a tap on the very next verse is the same as Next.
+    if (v === r[2] + 1) { chapNext(); return; }
+    if (mode === 'plan') { $('chapLine').textContent = HOLD_LINE; return; }
+    if (mode === 'book') { jumpTo(r[0], r[1], v); return; }
+  }
+  function chapNext() {
+    if (planHoldLeft() > 0) { $('chapLine').textContent = HOLD_LINE; return; }
+    $('chapLine').textContent = '';
+    tryNext();
+  }
+
+  /* ---------- One tab speaks (387) ----------
+     The likely cause of "The device stopped speaking." was several DrawNigh
+     tabs holding the one voice. The tab where ▶ is pressed takes the voice,
+     and the others let go. */
+  var VOICE_CH = 'drawnigh-voice';
+  var voiceBus = null, voiceTab = Math.random().toString(36).slice(2);
+  function voiceBusInit() {
+    try {
+      if (typeof BroadcastChannel === 'undefined') return;
+      voiceBus = new BroadcastChannel(VOICE_CH);
+      voiceBus.onmessage = function (ev) {
+        var m = ev && ev.data;
+        if (m && m.t === 'mine' && m.tab !== voiceTab && (audioOn || audioWaiting)) {
+          stopAudio('');
+          $('verseFoot').textContent = 'Reading aloud moved to another DrawNigh tab.';
+        }
+      };
+    } catch (e) { voiceBus = null; }
+  }
+  function voiceClaim() {
+    try { if (voiceBus) voiceBus.postMessage({ t: 'mine', tab: voiceTab }); } catch (e) {}
+  }
+
+  /* ---------- "Still listening?" (409) ----------
+     The light stays on only while the voice reads. After 60 minutes with no
+     tap, a gentle line asks; with no tap within a minute, reading stops where
+     it is and the screen may sleep. The place is kept. */
+  var LISTEN_ASK = 60 * 60 * 1000, LISTEN_WAIT = 60 * 1000;
+  var listenTouch = Date.now(), listenAsked = 0, listenT = null;
+  function listenTick() {
+    clearTimeout(listenT); listenT = null;
+    if (!audioOn) { listenAsked = 0; return; }
+    var now = Date.now();
+    if (!listenAsked && now - listenTouch >= LISTEN_ASK) {
+      listenAsked = now;
+      audioBar('Still listening? Tap anywhere to carry on.', false);
+    }
+    if (listenAsked && now - listenAsked >= LISTEN_WAIT) {
+      listenAsked = 0;
+      stopAudio('Reading stopped here. Your place is kept.');
+      return;
+    }
+    listenT = setTimeout(listenTick, 15000);
+  }
+  function listenTouched() {
+    listenTouch = Date.now();
+    if (listenAsked) { listenAsked = 0; if (audioOn) audioBar('Reading aloud…', false); }
+  }
+
+
+  /* ============================================================
+     v1.1.10 — counting readers, the new address, what's new
+     ============================================================ */
+
+  /* ---------- The reader tally (389, 404) ----------
+     Once a day the phone sends a single "+1" and which DrawNigh it is
+     (website or add-on). No code, no identity, nothing about reading: the
+     counter only adds up. The phone remembers "already counted today" in its
+     own storage. A day DrawNigh is not opened sends nothing, and there is no
+     catching up. The counter is the Outreach's own, on its Cloudflare
+     account; no other company receives anything. */
+  var TALLY_URL = 'https://count.counselofgod.org/hit';
+  var TALLY_DAY = 'drawnigh-tally-day';
+  /* F1 (1.1.10 rebuild) — the add-on counts a reader only with a yes that
+     was really given. Firefox's "technical and interaction" switch also
+     carries API.Bible's fair-use report, and it is on by default, so on its
+     own it is not a yes to the count. The count needs BOTH Firefox's switch
+     AND DrawNigh's own yes: "Count me in" for a reader updating, or a new
+     install, whose first screen says it plainly beside Firefox's own
+     install question. Words never claim a yes that was not given. */
+  function tallySaidYes() {
+    var st = state && state.settings;
+    return !!(st && (st.tallyOk || st.tallyNew));
+  }
+  function tallyAllowed() {
+    if (!IS_EXT) return true;
+    if (!tallySaidYes()) return false;
+    return !dcSupported || tallyGranted;
+  }
+  // From a tap: Count me in. Firefox's own box where its switch is off.
+  function tallyAsk() {
+    if (!IS_EXT) return;
+    state.settings.tallyAsked = true; state.settings.tallyOk = true; save();
+    if (dcSupported && !tallyGranted && XAPI && XAPI.permissions) {
+      try {
+        XAPI.permissions.request({ data_collection: ['technicalAndInteraction'] }).then(function (ok) {
+          tallyGranted = !!ok;
+          if (!ok) { state.settings.tallyOk = false; save(); }
+          paintTallyAbout();
+          if (ok) tallyTick();
+        }, function () { state.settings.tallyOk = false; save(); paintTallyAbout(); });
+      } catch (e) {}
+    } else tallyTick();
+    paintTallyAbout();
+  }
+  function tallyStop() {
+    state.settings.tallyOk = false; state.settings.tallyNew = false; save();
+    paintTallyAbout();
+  }
+  // Settings → About: the add-on reader can change his answer here too.
+  function paintTallyAbout() {
+    var el = $('tallyAbout');
+    if (!el) return;
+    if (!IS_EXT) { el.style.display = 'none'; return; }
+    el.style.display = '';
+    var on = tallyAllowed();
+    $('tallyAboutText').textContent = on
+      ? 'Reader count: on. You said yes.'
+      : 'Reader count: off. Nothing is sent.';
+    $('tallyAboutBtn').textContent = on ? 'Stop counting me' : 'Count me in';
+  }
+  function tallyTick() {
+    if (!tallyAllowed()) return;
+    try {
+      var today = E.todayStr();
+      if (localStorage.getItem(TALLY_DAY) === today) return;
+      localStorage.setItem(TALLY_DAY, today);
+      fetch(TALLY_URL + '?v=' + (IS_EXT ? 'addon' : 'web'),
+            { mode: 'no-cors', credentials: 'omit', cache: 'no-store', keepalive: true }).catch(function () {});
+    } catch (e) {}
+  }
+
+  /* ---------- The move to drawnigh.counselofgod.org (403) ----------
+     His name comes out of the address. Both addresses work fully for at
+     least a month. On the old one, a prompt offers the move; one tap carries
+     streak, stones, plans, Gems and settings INSIDE the link, in the same
+     progress code "Save the file" uses — no server. "Later" asks again the
+     next day. The prompt only appears once this phone's own network has
+     shown it can reach the new address (November's lesson, 1.1.9: some
+     networks here cannot look up addresses run through Cloudflare). */
+  var NEW_HOME = 'https://drawnigh.counselofgod.org/';
+  var OLD_HOST = 'dicksonohere.github.io';
+  function onOldAddress() { return !IS_EXT && location.hostname === OLD_HOST; }
+  function moveOffer() {
+    if (!onOldAddress()) return;
+    if (state.moveLater === E.todayStr()) return;
+    var probe = NEW_HOME + 'manifest.webmanifest?probe=' + Date.now();
+    fetch(probe, { mode: 'no-cors', cache: 'no-store', credentials: 'omit' }).then(function () {
+      if ($('declareOverlay').classList.contains('show') || $('newsOverlay').classList.contains('show')) {
+        setTimeout(moveOffer, 20000); return;
+      }
+      $('moveOverlay').classList.add('show');
+    }, function () { /* this network cannot reach it yet: say nothing */ });
+  }
+  function moveGo() {
+    var go = function (code) {
+      location.href = NEW_HOME + '#move=' + encodeURIComponent(code);
+    };
+    var body = E.exportCode(state);
+    if (state.room && state.room.sealed) return go(body + '~' + state.room.sealed);
+    if (E.roomIsLocked(state.room)) { var blob = E.roomBlob(state.room); return go(blob ? body + '~' + blob : body); }
+    go(body);
+  }
+  // On the new address: the progress arrives in the link, and is merged.
+  function moveIn() {
+    var m = /[#&]move=([^&]+)/.exec(location.hash || '');
+    if (!m) return false;
+    var code = '';
+    try { code = decodeURIComponent(m[1]); } catch (e) { code = ''; }
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+    if (!code) return false;
+    $('backupBox').value = code;
+    try { $('btnMerge').onclick(); } catch (e) { return false; }
+    $('backupBox').value = '';
+    toastVerse('Your streak, stones, plans and Gems came with you. Add this page to your Home Screen to open DrawNigh from here.', 'Welcome to the new address');
+    return true;
+  }
+
+  /* ---------- What's new (411) ----------
+     No extra pop-up for a new reader: the tally is said on the first screen.
+     A reader updating gets this one card, once, with the tally last. The
+     detail is always in Settings → About. */
+  // Rebuild: the key moved on, so testers who saw b7q2's card see the corrected one.
+  // Real readers never had b7q2 (it was never uploaded): they see it once, as before.
+  var NEWS_VER = '1.1.10-r2';
+  var NEWS = [
+    'Five Bibles: KJV and BSB on your phone, and the NLT, NKJV and AMP. Tap the Bible’s name beside the verse to switch; ⇅ compares.',
+    'Share a verse: the new button between ♥ and ⚡.',
+    'The whole chapter: tap the chapter line under the verse.',
+    '90 Days and 180 Days Through the Bible, in Plans.',
+    'Repair the Breach: a broken streak can be mended, in Badges.',
+    'One tap on ▶ reads aloud and keeps the screen on.',
+    'Text size, in Settings.',
+    'Reader count: once a day, a single anonymous “+1”, so we can plan for growth. No name, no account, nothing about what you read. Details in Settings → About.'
+  ];
+  // F1 — in the add-on, until the reader says yes, the last line asks rather than tells.
+  var NEWS_ASK = 'Reader count (new): if you agree, once a day a single anonymous “+1” is sent, so we can plan for growth. No name, no account, nothing about what you read. Nothing is sent unless you tap Count me in. You can change it any time in Settings → About.';
+  function newsMaybe() {
+    if (state.newsSeen === NEWS_VER) return;
+    if (!state.declaredAsked) {
+      // A new reader: the first screen says it, beside Firefox's own install question.
+      state.newsSeen = NEWS_VER;
+      if (IS_EXT && state.settings.tallyOk == null) state.settings.tallyNew = true;
+      save(); paintTallyAbout(); tallyTick(); return;
+    }
+    var ul = $('newsList');
+    while (ul.firstChild) ul.removeChild(ul.firstChild);
+    var ask = IS_EXT && !tallyAllowed();
+    NEWS.forEach(function (t, i) {
+      var li = document.createElement('li');
+      li.textContent = (ask && i === NEWS.length - 1) ? NEWS_ASK : t;
+      ul.appendChild(li);
+    });
+    $('newsCount').style.display = ask ? '' : 'none';
+    $('newsOk').textContent = ask ? 'Not now' : 'Amen';
+    if ($('vodOverlay').classList.contains('show')) return;   // waits its turn: Amen brings it
+    setTimeout(function () { $('newsOverlay').classList.add('show'); }, 600);
   }
 
   /* ============================================================
@@ -776,7 +1456,10 @@
      reading does, and stopping the reading clears it. */
   function screenWanted() {
     if (E.prayRunning(state)) return true;
-    if ((audioOn || audioWaiting) && audioHold) return true;
+    // v1.1.10 (393, item 3) — the away timer holds the screen too, so its
+    // chime is heard on time with the phone set down.
+    if (state && state.tithe && state.tithe.awayRun && E.titheAwayLeft(state, Date.now()) > 0) return true;
+    if (audioOn && audioHold) return true;        // 409 — only while the voice reads
     return false;
   }
   function holdScreen() {
@@ -883,6 +1566,7 @@
   // A prayer that ended while the app was closed resolves quietly on opening.
   function resumePrayOnLoad() {
     if (!E.prayActive(state)) return;
+    if (E.prayStale(state)) { endPray(); return; }      // v1.1.10, 394
     if (E.prayExpired(state)) { finishPray(); return; }
     if (E.prayRunning(state)) { bookChime(E.prayLeftMs(state)); holdScreen(); }
     paintPray(); prayLoop();
@@ -1025,10 +1709,12 @@
     closeMenu();
     $('ladderTitle').textContent = planName();
     $('ladderText').textContent = o.text;
-    $('ladderNote').textContent = o.voice === 'absent'
+    $('ladderNote').textContent = o.half
+      ? 'Each day cut in two, order kept. Every verse you have read stays read.'
+      : o.voice === 'absent'
       ? 'One verse a day. Nothing is lost, and nothing is owed.'
       : 'This would set the plan to about ' + o.suggested + ' a day. Nothing already read is touched.';
-    $('ladderAccept').textContent = o.voice === 'absent' ? 'Yes, one verse' : 'Match my pace';
+    $('ladderAccept').textContent = o.half ? 'Half pace, please' : o.voice === 'absent' ? 'Yes, one verse' : 'Match my pace';
     $('ladderOverlay').classList.add('show');
   }
 
@@ -1046,7 +1732,64 @@
     save();
     updateDots();
   }
+  /* v1.1.10, Decisions 400, 401 — the Repair Station. The streak drawn as a
+     bridge: planks for the old streak, a broken section for each missed day,
+     planks again for the new streak. Tap a broken section for its price. */
+  var repairShown = false;
+  function renderRepair() {
+    var box = $('repairBox'), info = E.repairInfo(state);
+    if (!info) { box.style.display = 'none'; return; }
+    box.style.display = '';
+    var br = $('repairBridge');
+    while (br.firstChild) br.removeChild(br.firstChild);
+    function planks(n) {
+      for (var i = 0; i < Math.min(n, 14); i++) { var p = document.createElement('span'); p.className = 'plank'; br.appendChild(p); }
+    }
+    planks(info.old);
+    info.gaps.forEach(function (g) {
+      var gp = document.createElement('span');
+      var mended = info.mended.indexOf(g) >= 0;
+      gp.className = 'gap' + (mended ? ' mended' : '');
+      gp.title = longDate(g) + (mended ? ' — mended' : ' — broken');
+      gp.onclick = function () { repairShown = true; renderRepair(); };
+      br.appendChild(gp);
+    });
+    planks(state.streak.days || 0);
+    var left = info.gaps.length - info.mended.length;
+    $('repairLine').textContent = 'Your ' + info.old + '-day bridge waits. ' + left +
+      (left === 1 ? ' broken day stands' : ' broken days stand') + ' between it and today. Tap a broken section.';
+    $('repairCard').style.display = repairShown ? '' : 'none';
+    if (!repairShown) return;
+    var msg;
+    if (info.price === null) {
+      msg = 'Seven days have passed since you came back, so stones can no longer mend this day.';
+    } else if (info.paidToday) {
+      msg = 'Today\u2019s stones have already mended a day. Another day can be mended tomorrow, for ' +
+        (info.price + 50).toLocaleString() + ' stones.';
+    } else {
+      msg = 'Mending ' + longDate(info.next) + ' costs ' + info.price.toLocaleString() + ' stones, earned today. ' +
+        'Today: ' + info.have.toLocaleString() + ' (away time counts up to 720). ' +
+        'The price rises by 50 each day; after the seventh day only a King Repair can mend it.';
+    }
+    if (info.kingFree) msg += ' You have ' + info.kingFree + ' free King Repair' + (info.kingFree === 1 ? '' : 's') + '.';
+    if (!tOn()) msg += ' Stones come with Tithe of the Day, in the \u22ee menu.';
+    $('repairPrice').textContent = msg;
+    $('repairStones').style.display = info.price === null ? 'none' : '';
+    $('repairStones').disabled = !info.canStones;
+    $('repairKing').style.display = info.kingFree ? '' : 'none';
+  }
+  function repairDo(how) {
+    var r = E.repairMend(state, how);
+    if (!r.ok) { renderRepair(); return; }
+    save(); renderBadges();
+    if (r.joined) {
+      repairShown = false;
+      toastVerse('The bridge is whole again: a ' + r.days + '-day streak.', 'Repaired');
+    }
+    renderBadgeSheet();
+  }
   function renderBadgeSheet() {
+    renderRepair();
     // v1.0.9, Decision 89 — the count AND the gap, on every card. Not the count
     // alone, and never a progress bar: a bar is the one visual language that
     // exists purely to make an incomplete thing feel unfinished. Hiding a number
@@ -1282,6 +2025,7 @@
       // A Well counts depth, not pace: how far down the rope, and nothing else.
       foot = E.isWell(plan)
         ? '🪣 ' + plan.name + ' — ' + E.planRemaining(plan).toLocaleString() + ' verses to the bottom of this draw'
+        : E.isDaysPlan(plan) ? daysFoot(plan)
         : plan.name + ' — ' + E.planRemaining(plan).toLocaleString() + ' verses remain';
     } else if (mode === 'random') {
       ref = E.randomVerse();
@@ -1291,7 +2035,8 @@
     }
     // A verse is counted when the reader moves past it with Next › —
     // a verse merely shown is never counted (same rule as the pop-up cards).
-    nltSaid = '';                 // the word about the last verse was about the last verse
+    bibSaid = ''; voiceChoice = false;   // the word about the last verse was about the last verse
+    cmpMode = 0;                  // 419 — moving to the next verse puts compare back to normal
     current = { ref: ref, counted: false, planId: planId, at: Date.now() };
     tPaintNext();                     // 345
     if (mode === 'random') {
@@ -1306,9 +2051,16 @@
   function footFor(cur) {
     if (cur.planId) {
       var plan = E.getPlan(state, cur.planId);
+      if (plan && E.isDaysPlan(plan)) return daysFoot(plan);
       if (plan) return plan.name + ' — ' + E.planRemaining(plan).toLocaleString() + ' verses remain';
     }
     return '';
+  }
+  // P2, P4 — the reading screen shows only "Day 5", and which part of it.
+  function daysFoot(plan) {
+    var d = E.daysNow(plan);
+    if (!d) return plan.name;
+    return plan.name + ' — Day ' + d.day + (d.parts > 1 ? ' \u00b7 ' + d.part + ' of ' + d.parts : '');
   }
 
   // v8: the jump row (Book · Chapter · Verse) always reflects the verse on stage.
@@ -1399,7 +2151,8 @@
       currentBook = p[0];                 // crossing books: the pill follows
       var bs = $('bookSelect'); if (bs) bs.value = String(currentBook);
     }
-    nltSaid = '';                 // the word about that verse was about that verse
+    bibSaid = ''; voiceChoice = false;   // the word about that verse was about that verse
+    cmpMode = 0;                  // 419
     view = { ref: p, planId: current ? current.planId : null };
     showVerse(p, footFor(view));
     fillJump(p);
@@ -1451,7 +2204,18 @@
       // else: no daily number, no end date, no percentage and no bar. A bar is
       // the one visual language that exists to make an incomplete thing feel
       // unfinished, and a man drawing water is not behind on anything.
-      var body = E.isWell(plan)
+      // P4 — every plan shows the date it began, here on the Plans screen only.
+      var began = plan.created ? '<div class="note">Begun ' + esc(longDate(plan.created)) + '</div>' : '';
+      var dn = E.isDaysPlan(plan) ? E.daysNow(plan) : null;
+      var body = E.isDaysPlan(plan)
+        ? '<div class="plan-title"><b>📖 ' + esc(plan.name) + '</b></div>' +
+          '<div class="plan-meta">' + (dn ? 'Day ' + dn.day + ' of ' + dn.days + ' · ' : 'Finished · ') +
+          read.toLocaleString() + ' / ' + plan.size.toLocaleString() + ' verses · ' + pct + '%' +
+          (dn ? ' · finishing ' + esc(longDate(E.planEndDate(plan))) : '') + '</div>' +
+          '<div class="progress"><span style="width:' + pct + '%"></span></div>' + began +
+          '<div class="note"><i>' + esc(plan.credit || 'From Strive: The Bible for Men (Zondervan).') + '</i>' +
+          (plan.mergedFrom ? ' Merged with ' + esc(plan.mergedFrom) + '.' : '') + '</div>'
+        : E.isWell(plan)
         ? '<div class="plan-title"><b>🪣 ' + esc(plan.name) + '</b><span class="star">the Well</span></div>' +
           '<div class="well-meta">' + E.planRemaining(plan).toLocaleString() + ' verses to the bottom of this draw</div>' +
           '<div class="note">' + (plan.laps
@@ -1461,7 +2225,7 @@
           (plan.featured ? '<span class="star">⭐ featured</span>' : '') + '</div>' +
           '<div class="plan-meta">' + read.toLocaleString() + ' / ' + plan.size.toLocaleString() +
           ' verses · ' + plan.target.toLocaleString() + '/day · ' + pct + '%</div>' +
-          '<div class="progress"><span style="width:' + pct + '%"></span></div>';
+          '<div class="progress"><span style="width:' + pct + '%"></span></div>' + began;
       el.innerHTML = body + '<div class="plan-actions"></div>';
       var acts = el.querySelector('.plan-actions');
 
@@ -1508,7 +2272,18 @@
          Nothing here touches a verse already read, the daily total or the
          streak: it changes only what the plan asks of tomorrow.
          A Well has no daily number by design, so it is offered none. */
-      if (!E.isWell(plan) && E.planRemaining(plan) > 0) {
+      // P6 — a 90 can become a 180, every verse read staying read.
+      if (E.isDaysPlan(plan) && plan.daysKey === '90' && E.planRemaining(plan) > 0) {
+        var half = document.createElement('button');
+        half.className = 'small-btn';
+        half.textContent = 'Half pace: 180 days';
+        half.onclick = function () {
+          if (!confirm('Make this the 180-day plan? The same readings, each day cut in two. Every verse you have read stays read.')) return;
+          E.daysToHalf(state, plan); save(); renderPlans(); renderBadges();
+        };
+        acts.appendChild(half);
+      }
+      if (!E.isWell(plan) && !E.isDaysPlan(plan) && E.planRemaining(plan) > 0) {
         var ed = document.createElement('div');
         ed.className = 'plan-edit';
         function mkRow(labelText, input) {
@@ -1572,6 +2347,28 @@
   function pbScopeOpts() {
     var scope = $('pbScope').value;
     var well = scope === 'well';
+    // v1.1.10 — 90/180 Days: the days are the book's, so no duration is asked.
+    var dp = scope === 'days90' || scope === 'days180';
+    $('pbDaysNote').style.display = dp ? '' : 'none';
+    $('pbMergeField').style.display = dp ? '' : 'none';
+    if (dp) {
+      var mg = $('pbMerge');
+      while (mg.firstChild) mg.removeChild(mg.firstChild);
+      var o0 = document.createElement('option'); o0.value = ''; o0.textContent = 'Fresh — every day starts unread'; mg.appendChild(o0);
+      state.plans.forEach(function (pl) {
+        if (E.isWell(pl) || E.isDaysPlan(pl)) return;
+        var o = document.createElement('option'); o.value = pl.id;
+        o.textContent = 'Merge ' + pl.name + ' — its read verses come ticked, and it closes into this one';
+        mg.appendChild(o);
+      });
+      $('pbDays').parentNode.style.display = 'none';
+      $('pbCustomField').style.display = 'none'; $('pbDateField').style.display = 'none'; $('pbPerDayField').style.display = 'none';
+      $('pbBookField').style.display = 'none'; $('pbGroupField').style.display = 'none';
+      $('pbWellNote').style.display = 'none';
+      $('pbCalc').style.display = '';
+      $('pbCalc').textContent = (scope === 'days90' ? '90 days' : '180 days') + ' through the whole Bible, 31,100 verses. Lock it in?';
+      return;
+    }
     $('pbBookField').style.display = (scope === 'book' || well) ? 'block' : 'none';
     $('pbGroupField').style.display = scope === 'group' ? 'block' : 'none';
     // v1.0.9 — a Well carries no daily number, so it is offered no duration.
@@ -1666,6 +2463,7 @@
   }
   function pbCalc() {
     if ($('pbScope').value === 'well') return;      // v1.0.9: no pace to compute
+    if (/^days/.test($('pbScope').value)) return;   // v1.1.10: the days are the book's
     var def = pbScopeDef(), days = pbDaysVal();
     if (def === null) {
       $('pbCalc').textContent = $('pbScope').value === 'book'
@@ -1723,6 +2521,26 @@
     $('pbPerDayField').style.display = 'none';
   }
   function lockPlan() {
+    // v1.1.10, P5 — Fresh or Merge.
+    var sc = $('pbScope').value;
+    if (sc === 'days90' || sc === 'days180') {
+      var mid = $('pbMerge').value || null;
+      var make = function () {
+        var np = E.makeDaysPlan(state, sc.slice(4), mid);
+        if (mid) state.activePlanId = np.id;
+        save();
+        $('planBuilder').style.display = 'none';
+        renderPlans();
+      };
+      var old = mid ? E.getPlan(state, mid) : null;
+      // F11 / Decision 432 — asked in DrawNigh's own box, same words.
+      if (old) {
+        roomAsk('Merge plans?', 'Merge "' + old.name + '" into ' + E.DAYS_NAME[sc.slice(4)] + '? Every verse you read in it comes across ticked, and "' + old.name + '" closes into the new plan.', 'Merge', make);
+        return;
+      }
+      make();
+      return;
+    }
     var def = pbScopeDef();
     if (def === null) return;
     // v1.0.9 — the Well takes no duration, and only one may stand at a time.
@@ -1812,26 +2630,6 @@
     if (n > 0) toastVerse('Marked ' + n.toLocaleString() + ' verses as read. The plan continues from the next verse.', 'Catch up');
   }
 
-  /* Decision 199 — a marked verse keeps the NLT words, so a Gem still reads as
-     it was read, offline, on a new phone, years later. Checked against
-     Tyndale's own two conditions BEFORE the save, so it cannot tip over them.
-     Past them the reference is kept and the reader is told plainly. */
-  function keepNltWords(r) {
-    if (E.nltWords(state, r[0], r[1], r[2])) return;
-    if (nltState(r) !== 'nlt') return;                 // KJV on screen: nothing to keep
-    var t = nltTextFor(r);
-    if (!t) return;
-    var got = E.nltKeep(state, r[0], r[1], r[2], t);
-    if (got.ok) return;
-    nltSaid = (got.why === 'book')
-      ? 'Kept as a reference. The NLT may not be held a whole book at a time, so the words come when you open the verse.'
-      : 'Kept as a reference. ' + E.NLT_CAP + ' NLT verses are already held \u2014 Tyndale\u2019s own limit \u2014 so the words come when you open the verse.';
-  }
-  function dropNltWords(r) {
-    if (E.isFavorite(state, r[0], r[1], r[2]) || E.isGem(state, r[0], r[1], r[2])) return;
-    E.nltDrop(state, r[0], r[1], r[2]);               // the last mark is gone; so are the words
-  }
-
   // ---------- Gems of Light — v1.0.9 (v16.1 §1) ----------
   // ONE list, newest first, every kept verse together, each carrying ⚡ or ♥ or
   // both. Two lists would be tidier on paper and would make a man choose a
@@ -1867,10 +2665,11 @@
          kept. A row with no kept words shows the King James text and no
          marker: the app never labels one translation and shows another's. */
       var kept = E.nltWords(state, f[0], f[1], f[2]);
+      var keptV = kept ? E.nltWordsVersion(state, f[0], f[1], f[2]) : '';
       var t = kept || verseText(f[0], f[1], f[2]);
       var marks = (r.gem ? '<span class="gem-mark">⚡</span>' : '') + (r.fav ? '<span class="fav-mark">♥</span>' : '');
       row.innerHTML = '<div><div class="ref">' + marks + E.refLabel(f[0], f[1], f[2]) +
-        (kept ? '<span class="nlt-mark">NLT</span>' : '') + '</div>' +
+        (kept ? '<span class="nlt-mark">' + esc(keptV) + '</span>' : '') + '</div>' +
         '<div class="txt">' + esc(t) + '</div></div><button title="Remove">✕</button>';
       row.querySelector('button').onclick = function (e) {
         e.stopPropagation();
@@ -1892,12 +2691,38 @@
   }
 
   // ---------- Settings ----------
+  /* Decision 431 (F14) — the card's two timings, in one place. The old
+     "Minutes on a page first" is gone: the first card comes after "First
+     card after" (default 5 seconds); after a card is closed, the next waits
+     "After closing, next card in". With No wait, every new page shows the
+     card after the first wait. */
+  function cardAgainMins() {
+    var st = state.settings;
+    if (typeof st.cardAgainMins === 'number' && st.cardAgainMins >= 0) return st.cardAgainMins;
+    return st.siteMins || 20;
+  }
+  function paintCardTiming() {
+    var fc = state.settings.firstCardSecs === undefined ? 5 : state.settings.firstCardSecs;
+    var sel = $('setFirstCard'), ag = $('setCardAgain');
+    if (!sel || !ag) return;
+    [[sel, fc, function (v) { return v + (v === 1 ? ' second' : ' seconds'); }], [ag, cardAgainMins(), function (v) { return v + (v === 1 ? ' minute' : ' minutes'); }]].forEach(function (p) {
+      var want = String(p[1]);
+      if (![].some.call(p[0].options, function (o) { return o.value === want; })) {
+        var o = document.createElement('option'); o.value = want; o.textContent = p[2](p[1]); p[0].appendChild(o);
+      }
+      p[0].value = want;
+    });
+    var first = fc === 0 ? 'at once' : 'after ' + fc + (fc === 1 ? ' second' : ' seconds');
+    $('setCardNote').textContent = cardAgainMins() === 0
+      ? 'Every new page shows the card ' + first + '.'
+      : 'A new page shows the card ' + first + ', unless you closed one less than ' + cardAgainMins() + (cardAgainMins() === 1 ? ' minute' : ' minutes') + ' ago.';
+  }
   function renderSettings() {
     paintSync();                                   // v1.1.5
     roomStatusLine();                              // v1.1.6 — a take-down falls due, a room waits
     $('setSiteEnabled').checked = state.settings.siteEnabled;
     $('setShowNotes').checked = !!state.settings.showNotes;   // v13
-    $('setSiteMins').value = state.settings.siteMins;
+    paintCardTiming();                             // 431
     $('setMomentMins').value = String(state.settings.momentMins);
     // v7: the plan option names the active plan live, so the choice is never a mystery.
     var planOpt = $('setMomentSource').querySelector('option[value="plan"]');
@@ -1922,13 +2747,17 @@
     // v1.0.9, Decision 77 — the confession door stands only while a claim does.
     $('confessRow').style.display = state.gapClaim ? '' : 'none';
     $('setDryMins').value = String(s.dryMins === undefined ? 5 : s.dryMins);
-    $('setTranslation').value = s.translation || 'kjv';
-    // Decision 199 — the count is shown only once it means something.
+    $('setTranslation').value = bibMain();
+    $('setRefBible').value = (BIB[s.refBible] ? s.refBible : 'kjv');
+    var ticked = bibTicked();
+    document.querySelectorAll('#setAllBibles input').forEach(function (i) { i.checked = ticked.indexOf(i.value) >= 0; });
+    $('setTextSize').textContent = textSizeLabel();
+    // 355 — the words kept with marks are refreshed every 30 days.
     var keptNote = $('nltKeptNote'), n = E.nltKeptCount(state);
     if (keptNote) {
       keptNote.style.display = n ? '' : 'none';
-      keptNote.textContent = n + ' of ' + E.NLT_CAP + ' NLT verses kept with your marks.' +
-        (n >= E.NLT_CAP ? ' That is Tyndale\u2019s own limit; newer marks keep the reference, and the words come when you open the verse.' : '');
+      keptNote.textContent = n + (n === 1 ? ' marked verse keeps' : ' marked verses keep') +
+        ' its words from the NLT, NKJV or AMP. API.Bible asks that kept words are refreshed every 30 days, so after that only the reference is kept, and the words come again when you open the verse.';
     }
     renderAboutLinks();
   }
@@ -2166,28 +2995,64 @@
       speechSynthesis.speak(u);
     } catch (e) {}
   }
+  /* Decision 387 — if the voice stops, the same verse is tried once more by
+     itself. On a second stop, "▶ Continue" shows under the verse, and it
+     restarts reading from that verse. The light goes off meanwhile (409). */
+  var voiceRetried = false;
+  function voiceStopped() {
+    if (!audioOn) return;
+    if (!voiceRetried) {
+      voiceRetried = true;
+      voiceDrop();
+      try { speechSynthesis.cancel(); } catch (e) {}
+      setTimeout(function () { if (audioOn) speakNow(shownRef()); }, 500);
+      return;
+    }
+    voiceDrop();
+    try { speechSynthesis.cancel(); } catch (e) {}
+    audioOn = false; audioWaiting = true;
+    releaseScreen();
+    audioBar('The voice stopped.', true);
+    $('btnAudioGo').textContent = '\u25b6 Continue';
+  }
   var voiceWaitTimer = null;
   function speakParts(parts, onDone, token) {
     var rate = parseFloat(aSet('audioRate', 1)) || 1;
     var vi = aSet('audioVoice', '');
     var last = parts.length - 1;
     token = token || {};
+    /* Decision 391 — API.Bible's condition for the NLT: the voice must work ON
+       the phone, never send the words to a cloud voice service. A voice the
+       browser marks as not local is not used for a licensed Bible; the
+       phone's own local voice reads it instead. */
+    var licensed = !!(shownTop && BIB[shownTop.id] && BIB[shownTop.id].api);
+    var pick = (vi !== '' && audioVoices[vi]) ? audioVoices[vi] : null;
+    if (licensed && pick && pick.localService === false) pick = null;
+    if (licensed && !pick) {
+      var loc = audioVoices.filter(function (vv) { return vv.localService !== false && /^en/i.test(vv.lang || ''); });
+      if (loc.length) pick = loc.filter(function (vv) { return vv['default']; })[0] || loc[0];
+    }
+    /* Decision 385 — the slow start, the general fix: the language is named
+       so the engine need not wait to choose one, and a voice left paused by
+       the browser is woken before each reading. */
+    try { speechSynthesis.resume(); } catch (e) {}
     parts.forEach(function (text, i) {
       var u = new SpeechSynthesisUtterance(text);
       u.rate = rate;
-      if (vi !== '' && audioVoices[vi]) u.voice = audioVoices[vi];
+      if (pick) { u.voice = pick; u.lang = pick.lang || 'en'; }
+      else u.lang = 'en';
       u.onerror = function (ev) {
         if (token.dead) return;                        // a verse moved away from, not a failure
         var code = ev && ev.error;
         if (code === 'interrupted' || code === 'canceled') return;
-        stopAudio('The device stopped speaking.');
+        voiceStopped();
       };
       u.onstart = function () {
         token.started = true;
         if (voiceWaitTimer) { clearTimeout(voiceWaitTimer); voiceWaitTimer = null; }
         if (barText === 'Getting the voice ready…') audioBar('Reading aloud…', false);
       };
-      if (i === last) u.onend = function () { if (!token.dead) onDone(); };
+      if (i === last) u.onend = function () { if (!token.dead) { voiceRetried = false; onDone(); } };
       try { speechSynthesis.speak(u); } catch (e) { stopAudio(''); }
     });
     return token;
@@ -2204,9 +3069,9 @@
     /* The voice reads what the eye reads. If the NLT for this verse is still
        on its way, the voice waits for it rather than speaking one translation
        while the screen shows another. */
-    var at = nltAt(ref[0], ref[1]);
-    if (nltTop() && !nltOutToday() && !nltHave[at] && !nltBad[at]) {
-      nltGet(ref[0], ref[1]).then(function () {
+    var top = bibResolve(bibChosen(), ref);
+    if (top.st === 'loading') {
+      (BIB[top.id].api ? apiGet(top.id, ref[0], ref[1]) : bsbLoad()).then(function () {
         var now = shownRef();
         if (audioOn && now && now[0] === ref[0] && now[1] === ref[1] && now[2] === ref[2]) {
           repaintVerse(); speakNow(ref);
@@ -2218,7 +3083,11 @@
     // cancel on an idle voice makes the next verse start cold (Decision 224).
     voiceDrop();
     try { if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel(); } catch (e) {}
-    var t = (nltTop() && nltState(ref) === 'nlt') ? nltTextFor(ref) : verseText(ref[0], ref[1], ref[2]);
+    /* Decision 391 — the voice reads only a Bible whose publisher allows it:
+       the KJV and BSB (free of copyright) and the NLT (Tyndale's written
+       permission through API.Bible). The NKJV and AMP stay on the screen. */
+    if (!BIB[top.id].voice) { stopAudio(''); voiceRefused(top.id); return; }
+    var t = top.text;
     var parts = [];
     /* FINDING F5 — the chapter is named when the reading crosses into it.
        v18 §3 required this and it was never built: with the chapter stop turned
@@ -2237,7 +3106,7 @@
     // notes.json is never spoken. The margin notes were separated from
     // Scripture for exactly this reason — a stray word can be skipped on
     // screen and cannot be un-heard.
-    parts.push(t);
+    parts.push(sayable(t));
     E.audioMark(state, ref);
     var tok = speakParts(parts, function () { if (audioOn) afterSpoken(ref); });
     voiceNow = tok;
@@ -2253,12 +3122,42 @@
     if (voiceNow) { voiceNow.dead = true; voiceNow = null; }
   }
   function speechTextFor(ref) {
-    if (nltTop()) {
-      var st = nltState(ref);
-      if (st === 'nlt') return nltTextFor(ref);
-      if (st === 'loading') return null;
-    }
-    return verseText(ref[0], ref[1], ref[2]);
+    var r = bibResolve(bibChosen(), ref);
+    if (r.st === 'loading' || !BIB[r.id].voice) return null;
+    return sayable(r.text);
+  }
+  /* F7 / Decision 427 — the voice says "Lord" for LORD and "God" for GOD; a
+     voice given capitals spells them out letter by letter. The screen keeps
+     the capitals as printed. */
+  function sayable(t) {
+    return String(t || '')
+      .replace(/\bLORD(['’])S\b/g, 'Lord$1s')
+      .replace(/\bGOD(['’])S\b/g, 'God$1s')
+      .replace(/\bLORD\b/g, 'Lord')
+      .replace(/\bGOD\b/g, 'God');
+  }
+  /* F12 / Decision 428 — a Bible switched while the voice reads: it carries
+     on from the same verse in the new Bible. The NKJV and AMP may not be read
+     aloud, so there it stops and the "not permitted" line shows with its
+     three buttons. */
+  function voiceFollowSwitch() {
+    if (!audioOn) return;
+    var r = shownRef();
+    if (!r) return;
+    var top = bibResolve(bibChosen(), r);
+    if (!BIB[top.id].voice) { stopAudio(''); voiceRefused(top.id); return; }
+    voiceDrop();
+    try { speechSynthesis.cancel(); } catch (e) {}
+    audioLastCh = [r[0], r[1]];              // same chapter: nothing to announce
+    speakNow(r);
+  }
+  /* Decision 391 — ▶ on the NKJV or AMP: a plain line, with a one-tap switch
+     to a Bible that may be read aloud. */
+  var voiceChoice = false;
+  function voiceRefused(id) {
+    bibSaid = 'Read-aloud isn\u2019t permitted for the ' + BIB[id].name + '. Tap to listen in NLT, KJV or BSB.';
+    voiceChoice = true;
+    paintNltLine(shownTop);
   }
   function queueAhead(ref) {
     if (mode === 'random' || !audioOn) return;
@@ -2319,12 +3218,18 @@
       var r0 = shownRef(); audioLastCh = r0 ? [r0[0], r0[1]] : null;
       audioHold = !!hold; holdRefused = false;
     }
+    audioHold = true;                     // 360 — one tap plays and holds the light, like prayer
+    voiceClaim();                         // 387 — this tab takes the voice; the others let go
+    voiceRetried = false;
+    listenTouch = Date.now(); listenAsked = 0;
     audioOn = true; audioWaiting = false;
+    $('btnAudioGo').textContent = 'Carry on';
     $('btnListen').classList.add('on');
     $('btnListen').classList.toggle('holding', audioHold);
     audioBar('Reading aloud…', false);   // paintAudioBar adds the hold clause
     holdScreen();
     speakNow(shownRef());
+    listenTick();
   }
   function stopAudio(msg) {
     voiceDrop();
@@ -3799,7 +4704,7 @@
      two web uploads both called themselves "Web 1.1.4 (NLT)" and nobody could
      tell which was live). The add-on reads its own manifest; the website
      carries its label here, with the word Web to tell them apart. */
-  var WEB_VERSION = 'Web 1.1.8';
+  var WEB_VERSION = 'Web 1.1.10';
   function extVersion() {
     if (!IS_EXT) return WEB_VERSION;
     try { return 'Version ' + ((XAPI && XAPI.runtime.getManifest().version) || ''); } catch (e) { return ''; }
@@ -4654,6 +5559,7 @@
     merged.roomTry = state.roomTry; merged.settings = state.settings;
     merged.prayRun = state.prayRun; merged.audioRun = state.audioRun;
     if (merged.nlt && state.nlt) merged.nlt.out = state.nlt.out;
+    merged.api = state.api || { outUntil: null };   // 1.1.10 — a fact about this phone
     var after = syncPrint(merged);
     if (after === before) return { changed: false, theirsPrint: theirsPrint };
     state = merged;
@@ -5004,6 +5910,7 @@
     if (tStillAt && now - tStillAt >= T_STILL_WAIT) tStillNo();
     // The away timer ends itself.
     if (state.tithe.awayRun && E.titheAwayLeft(state, now) <= 0) tAwayFinish(true);
+    if (E.prayStale(state, now)) endPray();             // v1.1.10, 394 — midnight passed
     if (tPending >= 15000 || (tPending && now - tFlushAt > 15000)) tFlush();
     if (tSheetOpen()) tPaintLive();
     if (tMedit) tPaintMedit();                           // 341 — the count-up moves every second
@@ -5043,7 +5950,7 @@
     var b = $('btnNext');
     if (!b) return;
     clearTimeout(tNextT); tNextT = null;
-    var left = tStoneWait(Date.now());
+    var left = Math.max(tStoneWait(Date.now()), planHoldLeft(Date.now()));
     if (left > 0) {
       var n = String(Math.ceil(left / 1000)), w = b.querySelector('.next-wait');
       if (!w) {
@@ -5083,7 +5990,7 @@
   // the 🙏 timer at the other end of the row counts down.
   function tPaintMedit() {
     var b = $('btnMedit');
-    b.style.display = tOn() ? '' : 'none';
+    b.style.display = 'none';                 // 381 — removed in 1.1.10; the 📖 switch comes in 1.1.11
     b.classList.toggle('medit-on', tMedit);
     if (tMedit) {
       var s = Math.max(0, Math.floor((Date.now() - (tMeditAt || Date.now())) / 1000));
@@ -5106,16 +6013,59 @@
   }
 
   // ---------- Away timer ----------
+  /* v1.1.10 (393, item 3) — the away timer's chime with the screen off.
+     Both: the screen is kept awake while it runs (as the 🙏 timer), AND, in
+     the add-on, a Firefox notification is booked for its end as a backup for
+     a screen locked by hand. Never a double ring: whichever comes first marks
+     the bell as rung, and the other stays quiet. The website gets the
+     screen-awake part only. */
+  var BELL_RANG = 'drawnigh-bell-rang';
+  function bellBook(id, end, title, msg) {
+    if (!IS_EXT || !XAPI) return;
+    try { XAPI.runtime.sendMessage({ type: 'dnBell', id: id, end: end, title: title, msg: msg }); } catch (e) {}
+  }
+  function bellCancel(id) {
+    if (!IS_EXT || !XAPI) return;
+    try { XAPI.runtime.sendMessage({ type: 'dnBellClear', id: id }); } catch (e) {}
+  }
+  // Calls ring() only if the notification has not already sounded for this end.
+  function bellRing(id, end, ring) {
+    if (!IS_EXT || !XAPI || !XAPI.storage) { ring(); return; }
+    var done = false;
+    function take(o) {
+      if (done) return; done = true;
+      var m = (o && o[BELL_RANG]) || {};
+      if (m[id] && m[id].end === end) return;            // the notification rang it
+      m[id] = { end: end, by: 'page' };
+      var w = {}; w[BELL_RANG] = m;
+      try { XAPI.storage.local.set(w); } catch (e) {}
+      ring();
+    }
+    try { var r = XAPI.storage.local.get(BELL_RANG, take); if (r && r.then) r.then(take, function () { take(null); }); }
+    catch (e) { take(null); }
+  }
+  function awayNotifyAsk() {
+    if (!IS_EXT || !XAPI || !XAPI.permissions || state.settings.awayNotifyAsked) return;
+    state.settings.awayNotifyAsked = true;
+    try { XAPI.permissions.request({ permissions: ['notifications'] }).catch(function () {}); } catch (e) {}
+  }
   function tAwayGo(secs) {
     if (state.tithe.awayRun) return;
+    awayNotifyAsk();                                     // from the tap itself, once
     E.titheAwayStart(state, secs);
     state.tithe.lastAway = state.tithe.awayRun.dur;
     tAwayChimed = false;
+    var run = state.tithe.awayRun;
+    bellBook('away', run.start + run.dur * 1000, 'Time away is done', 'Tithe of the Day \u2014 your time with God is counted.');
     save(); renderTithe();
+    holdScreen();
   }
   function tAwayFinish(ranOut) {
+    var run = state.tithe.awayRun, end = run ? run.start + run.dur * 1000 : 0;
     E.titheAwayEnd(state);
-    if (ranOut) chime(true);
+    if (ranOut) bellRing('away', end, function () { chime(true); });
+    else bellCancel('away');
+    releaseScreen();
     save(); tPaintChip();
     if (tSheetOpen()) {
       renderTithe();
@@ -5126,6 +6076,22 @@
   // ---------- The browsing card's inbox (add-on) ----------
   function tFoldInbox() {
     if (!IS_EXT || !XAPI || !XAPI.storage) return;
+    // v1.1.10 (393, item 1) — a card prayer left by a page that closed is given
+    // here too, up to the moment the page closed.
+    try {
+      var cp = XAPI.storage.local.get('drawnigh-card-pray');
+      if (cp && cp.then) cp.then(function (o) {
+        var m = (o && o['drawnigh-card-pray']) || {}, changed = false, gave = false;
+        for (var id in m) {
+          var x = m[id]; if (!x || !x.closed) continue;
+          var end = Math.min(x.end, x.closed);
+          if (end - x.start >= 1000 && tOn()) { E.titheAddSpan(state, 'p', x.start, end); gave = true; }
+          delete m[id]; changed = true;
+        }
+        if (changed) XAPI.storage.local.set({ 'drawnigh-card-pray': m });
+        if (gave) { save(); tPaintChip(); if (tSheetOpen()) renderTithe(); }
+      }, function () {});
+    } catch (e) {}
     try {
       var res = XAPI.storage.local.get(T_INBOX, function (o) { take(o); });
       if (res && res.then) res.then(take);
@@ -5148,8 +6114,12 @@
     var d = E.titheToday(state), tgt = E.titheTarget(state);
     var st = Math.floor(d.t / 5), ts = Math.max(1, Math.floor(tgt / 5));
     c.style.display = '';
-    c.textContent = d.t >= tgt ? '⏳ ' + st + ' stone' + (st === 1 ? '' : 's') + ' ✓'
-                               : '⏳ ' + st + ' of ' + ts + ' stone' + (ts === 1 ? '' : 's');
+    if (state.settings.stoneShow === 'stones') {
+      c.textContent = d.t >= tgt ? '⏳ ' + st + ' stone' + (st === 1 ? '' : 's') + ' ✓'
+                                 : '⏳ ' + st + ' of ' + ts + ' stone' + (ts === 1 ? '' : 's');
+    } else {
+      c.textContent = '⏳ ' + E.titheStoneText(d.t) + (d.t >= tgt ? ' ✓' : '');
+    }
     c.classList.toggle('kept', d.t >= tgt);
   }
   function tDotWanted() {
@@ -5161,7 +6131,27 @@
     var tt = E.titheTitles(state);
     return !!(tt.lastWeek && tt.lastWeek !== t.seen);       // 313 — a new title, found quietly
   }
+  /* 402 — the week so far, from 6pm Saturday. F13 (1.1.10 rebuild): in
+     testing the line never showed. It was painted LAST in renderTithe, so
+     anything that failed above it on a real reader's data left it blank.
+     It is now painted first, on its own, with the live numbers, and a
+     failure here cannot take anything else down (nor anything else this). */
+  function tPaintWeek() {
+    var el = $('titheWeek');
+    if (!el) return;
+    try {
+      var wk = E.titheWeekSoFar(state);
+      var secs = wk.secs + Math.floor(tPending / 1000);
+      el.textContent = wk.days
+        ? 'This week: ' + wk.kept + ' of ' + wk.days + (wk.days === 1 ? ' day' : ' days') + ' tithed \u00b7 ' + E.titheShowText(state, secs)
+        : 'This week: just begun \u00b7 ' + E.titheShowText(state, secs);
+    } catch (e) {
+      el.textContent = 'This week: —';
+      try { console.warn('DrawNigh: week line', e); } catch (e2) {}
+    }
+  }
   function tPaintLive() {
+    tPaintWeek();
     var d = E.titheToday(state), tgt = E.titheTarget(state);
     var shownT = d.t + Math.floor(tPending / 1000);
     $('titheStonesToday').textContent = E.titheStoneText(shownT);
@@ -5311,6 +6301,7 @@
     $('titheAwayBox').style.display = t.awayOn ? '' : 'none';
     $('titheStoneBtn').checked = !!state.settings.stoneBtn;
     $('titheOpenCard').checked = !!state.settings.openCard;
+    $('titheStoneShow').value = state.settings.stoneShow === 'stones' ? 'stones' : 'rocks';
     $('titheRemM').value = t.rem.m; $('titheRemN').value = t.rem.n;
     $('titheRemOn').checked = !!t.rem.on;
   }
@@ -5425,6 +6416,7 @@
     $('titheAwayOn').onchange = function (e) { state.tithe.awayOn = !!e.target.checked; save(); renderTithe(); };
     $('titheStoneBtn').onchange = function (e) { state.settings.stoneBtn = !!e.target.checked; save(); };
     $('titheOpenCard').onchange = function (e) { state.settings.openCard = !!e.target.checked; save(); };
+    $('titheStoneShow').onchange = function (e) { state.settings.stoneShow = e.target.value; save(); tPaintChip(); renderTithe(); };
     $('titheRemM').onchange = function (e) { state.tithe.rem.m = e.target.value || '06:30'; save(); tRemSync(); };
     $('titheRemN').onchange = function (e) { state.tithe.rem.n = e.target.value || '21:30'; save(); tRemSync(); };
     $('titheRemOn').onchange = function (e) { tRemToggle(!!e.target.checked); };
@@ -5485,9 +6477,21 @@
     } else if (mine && !fresh.room && roomKey) {
       fresh.room = mine;
     }
+    /* v1.1.10, Decision 415 — "Not synced yet" stayed on after a sync had
+       finished. The cause: a write from the card or another tab, taken up
+       here, carried an older copy of this device's sync status, and the screen
+       read that one. The newer status always stands now, and the line is
+       painted again at once. */
+    if (state.sync) {
+      var fs = fresh.sync || {};
+      if ((fs.last || 0) > (state.sync.last || 0)) { state.sync.last = fs.last; state.sync.err = fs.err || ''; }
+      fresh.sync = state.sync;
+    }
+    if (state.api && state.api.outUntil && !(fresh.api && fresh.api.outUntil >= state.api.outUntil)) fresh.api = state.api;
     E.rollover(fresh);
     state = fresh;
     E.titheMigrate(state);
+    paintSync();
     try { lwSnap = E.lwwTrack(lwSnap, state); } catch (e) {}
     // The verse on screen: if the card has read past it, show where the
     // reading now stands. Nothing is counted by this.
@@ -5524,7 +6528,7 @@
       b.onclick = function () { switchScreen(b.dataset.screen); };
     });
     document.querySelectorAll('.pill').forEach(function (p) {
-      p.onclick = function () { mode = p.dataset.mode; setPills(); view = null; randTrail = []; randPos = -1; current = null; nltSaid = ''; serveNext(); };
+      p.onclick = function () { mode = p.dataset.mode; setPills(); view = null; randTrail = []; randPos = -1; current = null; bibSaid = ''; cmpMode = 0; serveNext(); };
     });
     var bs = $('bookSelect');
     E.BOOKS.forEach(function (n, i) {
@@ -5545,56 +6549,112 @@
       jumpTo(currentBook, parseInt($('chapSelect').value, 10), parseInt(e.target.value, 10));
     };
 
-    /* Decision 197 — the flip lives on the reference line, where a translation
-       is named in ordinary Bible usage. It changes what is being read NOW and
-       holds until the app is closed; it never rewrites the saved setting,
-       because a stored setting must not change where nobody can see it. */
-    $('btnFlip').onclick = function (e) {
-      e.stopPropagation();                       // the stage behind it moves to the next verse
-      flipHold = nltChosen() ? 'kjv' : 'nlt';
-      if (flipHold === 'nlt' && !nltAllowed) nltAskPermission();
-      nltSaid = '';
-      var r = shownRef();
-      if (r && nltWanted() && !nltOutToday()) nltEnsure(r);
-      repaintVerse();
+    /* Decision 418 — tap the Bible's name on the reference line and a list
+       of all five opens. Choosing one changes what is being read NOW and holds
+       until the app is closed (195); it never rewrites the saved setting. */
+    function bibMenuOpen() {
+      var m = $('bibMenu');
+      while (m.firstChild) m.removeChild(m.firstChild);
+      BIB_ORDER.forEach(function (id) {
+        var btn = document.createElement('button');
+        btn.className = 'menu-item' + (id === bibChosen() ? ' on' : '');
+        var nm = document.createElement('b'); nm.textContent = BIB[id].name;
+        var lg = document.createElement('span'); lg.className = 'bib-long'; lg.textContent = ' ' + BIB[id].long;
+        btn.appendChild(nm); btn.appendChild(lg);
+        btn.onclick = function (ev) {
+          ev.stopPropagation();
+          $('bibSheet').classList.remove('show');
+          flipHold = (id === bibMain()) ? null : id;
+          bibSaid = ''; voiceChoice = false; standNoted = '';
+          if (BIB[id].api && !apiAllowed) apiAskPermission();
+          if (audioOn && !BIB[id].voice) { stopAudio(''); voiceRefused(id); }
+          repaintVerse();
+          voiceFollowSwitch();
+        };
+        m.appendChild(btn);
+      });
+      // 417 — every citation is reachable from here: the credits in About.
+      var cr = document.createElement('button');
+      cr.className = 'menu-item quiet';
+      cr.textContent = 'Copyright & credits \u203a';
+      cr.onclick = function (ev) {
+        ev.stopPropagation();
+        $('bibSheet').classList.remove('show');
+        switchScreen('settings');
+        setTimeout(function () { try { $('credits').scrollIntoView({ block: 'center' }); } catch (e) {} }, 60);
+      };
+      m.appendChild(cr);
+      $('bibSheet').classList.add('show');
+    }
+    $('btnFlip').onclick = function (e) { e.stopPropagation(); bibMenuOpen(); };
+    $('bibClose').onclick = function (e) { e.stopPropagation(); $('bibSheet').classList.remove('show'); };
+    $('bibSheet').onclick = function (e) { if (e.target === $('bibSheet')) $('bibSheet').classList.remove('show'); };
+    // Decision 416 — the ⓘ gives the reason, on a tap.
+    $('btnWhy').onclick = function (e) {
+      e.stopPropagation();
+      if (!shownTop || !shownTop.wanted) return;
+      bibSaid = bibSaid ? '' : bibWhy(shownTop);
+      paintNltLine(shownTop);
     };
-    /* Compare is a control and never a gesture. Every gesture was already
-       taken: a tap moves on, a double tap misfires into two taps, and he
-       already presses and holds the verse to keep the screen awake. */
+    /* Decision 419 — ⇅ in three taps: Compare (main + reference), then All
+       (every Bible he ticked), then back to normal. Moving on also ends it. */
     $('btnCompare').onclick = function (e) {
       e.stopPropagation();
-      cmpOn = !cmpOn;
-      if (cmpOn && !nltAllowed) nltAskPermission();
-      $('btnCompare').classList.toggle('on', cmpOn);
-      var r = shownRef();
-      if (r && cmpOn && nltWanted() && !nltOutToday()) nltEnsure(r);
+      cmpMode = (cmpMode + 1) % 3;
+      if (cmpMode && !apiAllowed && bibWanted().some(function (id) { return BIB[id].api; })) apiAskPermission();
       repaintVerse();
     };
     $('setTranslation').onchange = function (e) {
-      state.settings.translation = e.target.value;
-      if (e.target.value === 'nlt' && !nltAllowed) nltAskPermission();
+      state.settings.translation = BIB[e.target.value] ? e.target.value : 'kjv';
+      if (BIB[state.settings.translation].api && !apiAllowed) apiAskPermission();
       flipHold = null;                           // the setting takes effect at once
       save();
-      var r = shownRef();
-      if (r && nltWanted() && !nltOutToday()) nltEnsure(r);
       repaintVerse();
+      voiceFollowSwitch();
     };
-    // Decision 196.4 — when the connection returns, the NLT loads and replaces it.
-    window.addEventListener('online', nltTryAgain);
+    $('setRefBible').onchange = function (e) {
+      state.settings.refBible = BIB[e.target.value] ? e.target.value : 'kjv';
+      save(); repaintVerse();
+    };
+    document.querySelectorAll('#setAllBibles input').forEach(function (i) {
+      i.onchange = function () {
+        var t = [];
+        document.querySelectorAll('#setAllBibles input').forEach(function (j) { if (j.checked) t.push(j.value); });
+        if (t.length < 2) { i.checked = true; return; }   // "All" means at least two
+        state.settings.allBibles = t; save(); repaintVerse();
+      };
+    });
+    // Decision 196.4 — when the connection returns, the chosen Bible loads and replaces the stand-in.
+    window.addEventListener('online', bibTryAgain);
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) nltTryAgain();
+      if (!document.hidden) bibTryAgain();
     });
 
-    $('btnNext').onclick = serveNext;
-    $('verseStage').onclick = serveNext;
+    $('btnNext').onclick = tryNext;                 // 386 — Plan mode holds until the countdown ends
+    $('verseStage').onclick = tryNext;
+    $('btnShare').onclick = function (e) { e.stopPropagation(); shareVerse(); };   // 395, 396
+    // 397 — the chapter line opens the whole chapter (and must not move on).
+    $('verseChapFoot').onclick = function (e) { e.stopPropagation(); openChapter(); };
+    $('miChapter').onclick = function () { closeMenu(); switchScreen('read'); openChapter(); };
+    $('chapClose').onclick = function (e) { e.stopPropagation(); closeChapter(); };
+    $('chapNext').onclick = function (e) { e.stopPropagation(); chapNext(); };
+    // 408 — text size
+    $('setTextSmaller').onclick = function () { textSizeBy(-1); };
+    $('setTextBigger').onclick = function () { textSizeBy(1); };
+    // 361 — the chips are shortcuts: 🔥 to Badges, 🎯 to Plans (⏳ already opens Tithe).
+    $('badgeStreak').onclick = function () { openBadges(); };
+    $('badgePlan').onclick = function () { switchScreen('plans'); };
+    // 409 — any touch is someone listening.
+    document.addEventListener('pointerdown', listenTouched, true);
+    voiceBusInit();
     $('btnPrev').onclick = goPrev;
     $('btnFav').onclick = function () {
       if (!current) return;
       var r = current.ref;
       var on = E.toggleFavorite(state, r[0], r[1], r[2]);
       $('btnFav').classList.toggle('on', on);
-      if (on) keepNltWords(r); else dropNltWords(r);   // Decision 199
-      save(); maybeMarkHint(); paintNltLine(nltState(r));
+      if (on) keepWords(r); else dropWords(r);   // 355
+      save(); maybeMarkHint();
     };
     // v1.0.9 — ⚡ a verse that arrested him. Independent of ♥: starred in March
     // and struck in July loses neither event.
@@ -5603,8 +6663,8 @@
       var r = current.ref;
       var on = E.toggleGem(state, r[0], r[1], r[2]);
       $('btnGem').classList.toggle('on', on);
-      if (on) keepNltWords(r); else dropNltWords(r);   // Decision 199
-      save(); maybeMarkHint(); paintNltLine(nltState(r));
+      if (on) keepWords(r); else dropWords(r);   // 355
+      save(); maybeMarkHint();
     };
     document.querySelectorAll('[data-gemfilter]').forEach(function (p) {
       p.onclick = function () {
@@ -5617,6 +6677,8 @@
     });
     // v1.0.9, Decision 90 — each heading opens its own full ladder.
     $('bRank').onclick = function () { openTierLadder('rank'); };
+    $('repairStones').onclick = function () { repairDo('stones'); };
+    $('repairKing').onclick = function () { repairDo('king'); };
     $('bStreakName').onclick = function () { openTierLadder('streak'); };
 
     // Plan builder
@@ -6580,6 +7642,8 @@
       E.markBadgesSeen(state); save();
       $('declareOverlay').classList.remove('show'); updateDots();
     };
+    $('declareLess').onclick = function () { $('declareCount').value = String(Math.max(0, (parseInt($('declareCount').value, 10) || 0) - 1)); };
+    $('declareMore').onclick = function () { $('declareCount').value = String(Math.min(500, (parseInt($('declareCount').value, 10) || 0) + 1)); };
     $('declareSkip').onclick = function () {
       state.declared = 0; state.declaredAsked = true;
       E.markBadgesSeen(state); save();
@@ -6587,8 +7651,13 @@
     };
 
     $('setSiteEnabled').onchange = function (e) { state.settings.siteEnabled = e.target.checked; save(); };
-    $('setSiteMins').onchange = function (e) {
-      state.settings.siteMins = Math.max(1, parseInt(e.target.value, 10) || 20); save();
+    // 431 — First card after (seconds) and After closing, next card in (minutes, or No wait).
+    $('setFirstCard').onchange = function (e) {
+      state.settings.firstCardSecs = Math.max(0, parseInt(e.target.value, 10) || 0); save(); paintCardTiming();
+    };
+    $('setCardAgain').onchange = function (e) {
+      var n = parseInt(e.target.value, 10);
+      state.settings.cardAgainMins = (isNaN(n) || n < 0) ? 20 : n; save(); paintCardTiming();
     };
     $('setMomentMins').onchange = function (e) {
       state.settings.momentMins = parseInt(e.target.value, 10) || 0; save(); armMoment();
@@ -6803,9 +7872,25 @@
         '. The Well is closed; the count stays with the book.', 'Enough for now');
     };
 
+    if ($('tallyAboutBtn')) $('tallyAboutBtn').onclick = function () { if (tallyAllowed()) tallyStop(); else tallyAsk(); };
+    $('newsCount').onclick = function () {
+      tallyAsk();
+      state.newsSeen = NEWS_VER; save();
+      $('newsOverlay').classList.remove('show');
+    };
+    $('newsOk').onclick = function () {
+      state.newsSeen = NEWS_VER; save();
+      $('newsOverlay').classList.remove('show');
+    };
+    $('moveGo').onclick = function () { $('moveOverlay').classList.remove('show'); moveGo(); };
+    $('moveLater').onclick = function () {
+      state.moveLater = E.todayStr(); save();        // asked again the next day
+      $('moveOverlay').classList.remove('show');
+    };
     $('vodClose').onclick = function () {
       $('vodOverlay').classList.remove('show');
       maybeAskDeclare();          // v1.0.4: never two overlays at once
+      newsMaybe();                // 411
     };
   }
 
@@ -6833,7 +7918,8 @@
   Promise.all([
     fetch('bible.json').then(function (r) { return r.json(); }),
     fetch('notes.json').then(function (r) { return r.json(); }).catch(function () { return {}; }),
-    extPermsInit()
+    extPermsInit(),
+    chapLoad()                  // v1.1.10 — chapters kept on the phone (392)
   ]).then(function (both) {
     BIBLE = both[0];
     NOTES = both[1];
@@ -6856,10 +7942,20 @@
       scanVisible();
       roomStatusLine();
       applyBadgeChoice();
+      applyTextSize();          // v1.1.10 — 408
+      E.nltExpire(state);       // v1.1.10 — 355: kept words past 30 days go
+      var movedIn = moveIn();   // v1.1.10 — 403: progress carried in the link
       serveNext();
       greetVOD();
       armMoment();
       maybeAskDeclare();        // v1.0.4
+      newsMaybe();              // v1.1.10 — 411
+      tallyTick();              // v1.1.10 — 389
+      paintTallyAbout();        // F1
+      if (!movedIn) setTimeout(moveOffer, 4000);   // v1.1.10 — 403
+      // 352 — the BSB: inside the add-on; fetched quietly after the first open on the website.
+      setTimeout(bsbLoad, IS_EXT ? 0 : 3000);
+      document.addEventListener('visibilitychange', function () { if (!document.hidden) tallyTick(); });
       // deep links from popup/content: #plans etc.
       var h = location.hash.replace('#', '');
       if (['books', 'plans', 'favs', 'settings'].indexOf(h) >= 0) switchScreen(h);

@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+Disallow: /saved-update.html
+Sitemap: https://drawnigh.counselofgod.org/sitemap.xml
