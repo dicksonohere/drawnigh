@@ -1289,11 +1289,11 @@
     if (!onOldAddress()) return;
     if (state.moveLater === E.todayStr()) return;
     var probe = NEW_HOME + 'manifest.webmanifest?probe=' + Date.now();
+    /* His decision, 12 Dec 2026 (web 1.1.10 rebuild): the move is automatic from today. Once this
+       phone's network has shown it can reach the new address, the reader is carried there with all
+       their progress, no tap. A network that cannot reach it yet stays here, as before. */
     fetch(probe, { mode: 'no-cors', cache: 'no-store', credentials: 'omit' }).then(function () {
-      if ($('declareOverlay').classList.contains('show') || $('newsOverlay').classList.contains('show')) {
-        setTimeout(moveOffer, 20000); return;
-      }
-      $('moveOverlay').classList.add('show');
+      moveGo();
     }, function () { /* this network cannot reach it yet: say nothing */ });
   }
   function moveGo() {

@@ -39,7 +39,7 @@
                  Repair the Breach, 90/180 Days, text size, the reader count,
                  and the move to drawnigh.counselofgod.org. */
 // 1.1.10 rebuild (r4h8, r6k3): moved on from v11, so no copy of b7q2's files is ever kept.
-var CACHE = 'drawnigh-v12';
+var CACHE = 'drawnigh-v13';
 var FILES = [
   '.',
   'index.html',
